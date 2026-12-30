@@ -936,11 +936,11 @@ class Almacen extends CI_Controller
         $id = (int) $id; $actual = $id ? $this->Almacen_maquinas_model->obtener($id) : null;
         if ($id && !$actual) { show_404(); return; }
         $errores = array(); $data = array();
-        foreach (array('tipo'=>80, 'marca'=>80, 'modelo'=>80, 'serie'=>80, 'observaciones'=>500) as $campo=>$max) {
+        foreach (array('codigo_sg'=>40, 'tipo'=>80, 'descripcion'=>255, 'marca'=>80, 'modelo'=>80, 'serie'=>80, 'medida'=>40, 'accesorios'=>500, 'observaciones'=>500) as $campo=>$max) {
             $v = $this->input->post($campo); $data[$campo] = is_string($v) ? trim(preg_replace('/\s+/u', ' ', $v)) : '';
             if (mb_strlen($data[$campo]) > $max) $errores[] = 'El campo '.$campo.' es demasiado largo (máx. '.$max.').';
         }
-        $data['tipo'] = mb_strtoupper($data['tipo'], 'UTF-8'); $data['marca'] = mb_strtoupper($data['marca'], 'UTF-8');
+        foreach (array('codigo_sg', 'tipo', 'descripcion', 'marca') as $campo) $data[$campo] = mb_strtoupper($data[$campo], 'UTF-8');
         if ($data['tipo'] === '') $errores[] = 'Indica el tipo de máquina (p. ej. Aspiradora, Lustradora).';
         if ($dup = $this->Almacen_maquinas_model->serie_duplicada($data['serie'], $id)) $errores[] = 'El N° de serie '.$data['serie'].' ya está registrado en '.$dup.'.';
         $estado = $this->input->post('estado'); $data['estado'] = is_string($estado) && isset(Almacen_maquinas_model::ESTADOS[$estado]) ? $estado : 'operativa';
