@@ -10,7 +10,7 @@ class Almacen_acceso
     }
 
     // Usuarios de almacén con acceso adicional a Operaciones (CECON, monitor de asistencia, usuarios de la app), sin cambiar su rol.
-    const ACCESO_OPERACIONES = array(17); // 17: Maria Carranza (supervisora)
+    const ACCESO_OPERACIONES = array(17); // id_usu
     public static function puede_operaciones($rol, $id_usu)
     {
         return in_array($rol, array('AD', 'SA'), true) || in_array((int) $id_usu, self::ACCESO_OPERACIONES, true);
