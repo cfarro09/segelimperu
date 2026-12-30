@@ -21,6 +21,7 @@ class Cecon_model extends CI_Model
     {
         $vistas = array('todas' => 'Todas');
         foreach (self::ESTADOS as $codigo => $estado) $vistas[$codigo] = $estado[0];
+        unset($vistas['IN_PROGRESS']); // El API lo define pero nunca lo asigna; si apareciera, la tarea se ve en «Todas».
         return $vistas;
     }
 

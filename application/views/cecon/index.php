@@ -2,6 +2,10 @@
 <div class="content"><div class="container-fluid">
 <?php $this->load->view('almacen/cabecera', array('cabecera_titulo'=>'CECON · Tareas', 'cabecera_solo_lectura'=>true)); ?>
 <div class="card-box">
+    <div class="cecon-barra mb-2">
+        <span class="cecon-barra-estado ml-0">Datos al <?= html_escape((new DateTime('now', new DateTimeZone('America/Lima')))->format('H:i')) ?> (hora de Lima)<span data-cecon-pausa hidden> · Actualización en pausa mientras usa la búsqueda o los filtros</span></span>
+        <label class="cecon-auto mb-0"><input type="checkbox" data-cecon-auto> Actualizar cada 60 s</label>
+    </div>
     <div class="pendientes-barra">
         <nav class="pendientes-vistas" aria-label="Filtrar por estado">
             <?php foreach(Cecon_model::vistas() as $clave=>$texto): $actual=$vista===$clave; ?>
@@ -11,7 +15,7 @@
     </div>
     <?php if(count($tareas)>=Cecon_model::LIMITE): ?><div class="alert alert-warning" role="status">Se muestran las <?= (int)Cecon_model::LIMITE ?> tareas más recientes de esta vista.</div><?php endif; ?>
     <div class="table-responsive"><table data-almacen-tabla data-filtros-columna class="table table-striped cecon-tabla"><thead><tr>
-        <th>Código</th><th>Registro</th><th data-filtro="lista">Cliente</th><th data-filtro="lista">Categoría</th><th data-filtro="lista">Área actual</th><th data-filtro="lista">Supervisor</th><th data-filtro="lista">Estado</th><th>Comentario del supervisor</th><th>Descargo</th><th>Cierre</th><th>Acciones</th>
+        <th>Código</th><th>Registro</th><th data-filtro="lista">Cliente</th><th data-filtro="lista">Categoría</th><th data-filtro="lista">Área actual</th><th data-filtro="lista">Supervisor</th><th data-filtro="lista">Estado</th><th>Comentario del supervisor</th><th>Descargo</th><th>Cierre</th><th><span class="sr-only">Acciones</span></th>
     </tr></thead><tbody>
     <?php foreach($tareas as $t) $this->load->view('cecon/fila', array('t'=>$t)); ?>
     </tbody></table></div>
@@ -135,5 +139,24 @@ jQuery(function($) {
             });
     });
     modal.on('hidden.bs.modal', function() { if(peticion) peticion.abort(); });
+});
+</script>
+<script>
+jQuery(function($) {
+    var casilla=document.querySelector('[data-cecon-auto]'), pausa=document.querySelector('[data-cecon-pausa]'), tabla=$('table[data-almacen-tabla]').DataTable(), clave='cecon-tareas-auto', temporizador=null;
+    function guardado() { try { return sessionStorage.getItem(clave)==='1'; } catch(e) { return false; } }
+    function guardar(v) { try { sessionStorage.setItem(clave, v?'1':'0'); } catch(e) {} }
+    // Recargar borraría la búsqueda y los filtros: mientras haya alguno, espera.
+    function filtrando() { return tabla.search()!=='' || !!document.querySelector('.dt-filtro-chip, .dt-filtro-panel:not([hidden])'); }
+    function avisar() { pausa.hidden=!casilla.checked || !filtrando(); }
+    function ajustar() {
+        clearTimeout(temporizador); avisar();
+        if(casilla.checked) temporizador=setTimeout(function() { if(filtrando() || document.querySelector('.modal.show')) ajustar(); else location.reload(); }, 60000); // Tampoco recarga con el detalle abierto.
+    }
+    casilla.checked=guardado();
+    casilla.addEventListener('change', function() { guardar(casilla.checked); ajustar(); });
+    tabla.on('draw.dt', function() { setTimeout(avisar, 0); });
+    $('#cecon-detalle').on('hidden.bs.modal', ajustar); // Al cerrar el detalle se cuentan otros 60 s.
+    ajustar();
 });
 </script>

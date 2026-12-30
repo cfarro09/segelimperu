@@ -23,7 +23,7 @@ class Cecon extends CI_Controller
     {
         if (!$this->Cecon_model->disponible()) { show_error('CECON aún no está disponible: faltan las tablas de tareas.', 503); exit; }
         $vista = $this->input->get('vista');
-        $vista = is_string($vista) && isset(Cecon_model::vistas()[$vista]) ? $vista : 'todas';
+        $vista = is_string($vista) && isset(Cecon_model::vistas()[$vista]) ? $vista : 'PENDING';
         $this->layout->view('cecon/index', array(
             'menu_tables' => $this->General_model->get_tables_active(),
             'tareas'      => $this->Cecon_model->listar($vista),
