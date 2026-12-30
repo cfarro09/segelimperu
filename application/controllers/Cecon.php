@@ -74,9 +74,9 @@ class Cecon extends CI_Controller
             'puede_marcar' => $this->puede_marcar(), 'token' => $this->session->userdata('cecon_token')));
     }
 
-    private function puede_marcar() { return in_array($this->session->userdata('tipo_usu'), array('SA', 'AD'), true) && $this->Cecon_asistencia_model->permite_no_aplica(); }
+    private function puede_marcar() { return Almacen_acceso::puede_operaciones($this->session->userdata('tipo_usu'), $this->session->userdata('id_usu')) && $this->Cecon_asistencia_model->permite_no_aplica(); }
 
-    // Marca (accion=marcar) o desmarca (accion=quitar) clientes que no aplican un día. Solo administradores. Responde JSON.
+    // Marca (accion=marcar) o desmarca (accion=quitar) clientes que no aplican un día. Responde JSON.
     public function asistencia_no_aplica()
     {
         $this->load->model('Cecon_asistencia_model');
@@ -87,7 +87,7 @@ class Cecon extends CI_Controller
         if ($this->input->method() !== 'post') { $json(array('error' => 'Método no permitido.'), 405); return; }
         $token = $this->input->post('token');
         if (!is_string($token) || !hash_equals((string) $this->session->userdata('cecon_token'), $token)) { $json(array('error' => 'La sesión venció. Actualice la página.'), 403); return; }
-        if (!$this->puede_marcar()) { $json(array('error' => 'Solo un administrador puede marcar clientes que no aplican.'), 403); return; }
+        if (!$this->puede_marcar()) { $json(array('error' => 'No tiene permiso para marcar clientes que no aplican.'), 403); return; }
         $fecha = Cecon_asistencia_model::fecha_valida($this->input->post('fecha'));
         $ids = $this->input->post('ids'); $accion = $this->input->post('accion'); $motivo = $this->input->post('motivo');
         $motivo = is_string($motivo) ? trim($motivo) : '';

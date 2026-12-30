@@ -1,5 +1,5 @@
 -- Monitor de asistencia: clientes que no aplican un día (no se trabaja, feriado, servicio suspendido).
--- La marca vale solo para esa fecha y la pone un administrador; no cambia el horario del cliente ni su asistencia.
+-- La marca vale solo para esa fecha y la pone quien tiene acceso a Operaciones; no cambia el horario del cliente ni su asistencia.
 -- creado_en va en UTC, como las fechas del API. Mientras la tabla no exista, el monitor funciona sin esta opción.
 CREATE TABLE IF NOT EXISTS cecon_asistencia_no_aplica (
   id INT UNSIGNED NOT NULL AUTO_INCREMENT,
