@@ -9,8 +9,43 @@ class Almacen_model extends CI_Model
         $this->load->database();
     }
 
-    private function filtrar_productos($buscar, $estado)
+    /**
+     * Clave para ordenar por descripción respetando tallas: "PANTALON AZUL TALLA S" < M < L < XL < XXL < XXXL,
+     * y después las numéricas en orden (7, 8, 9, 40). Sin talla, la descripción tal cual.
+     */
+    public static function clave_orden($descripcion)
     {
+        static $letras = array('XXS' => 1, 'XS' => 2, 'S' => 3, 'M' => 4, 'L' => 5, 'XL' => 6, 'XXL' => 7, '2XL' => 7, 'XXXL' => 8, '3XL' => 8, 'XXXXL' => 9, '4XL' => 9);
+        $d = mb_strtoupper(trim((string) $descripcion), 'UTF-8');
+        if (preg_match('/^(.*\bTALLA\s+)(\d{1,3}|[0-9X]{0,4}[SML])\b(.*)$/u', $d, $m)) {
+            $talla = $m[2];
+            if (ctype_digit($talla)) return $m[1].'1'.str_pad($talla, 3, '0', STR_PAD_LEFT).$m[3];
+            if (isset($letras[$talla])) return $m[1].'0'.str_pad($letras[$talla], 3, '0', STR_PAD_LEFT).$m[3];
+        }
+        return $d;
+    }
+    // Materiales, luego implementos, luego el resto; dentro, por descripción con tallas en orden.
+    public static function comparar_productos($a, $b, $por_categoria = true)
+    {
+        if ($por_categoria) {
+            $orden = array('MATERIALES' => 0, 'IMPLEMENTOS' => 1);
+            $ca = isset($a->categoria) ? $a->categoria : ''; $cb = isset($b->categoria) ? $b->categoria : '';
+            $r = (($orden[$ca] ?? 2) - ($orden[$cb] ?? 2)) ?: strcmp($ca, $cb);
+            if ($r) return $r;
+        }
+        return strcmp(self::clave_orden($a->descripcion), self::clave_orden($b->descripcion))
+            ?: strcmp((string) ($a->unidad ?? ''), (string) ($b->unidad ?? ''))
+            ?: ((int) ($a->producto_id ?? $a->id ?? 0) - (int) ($b->producto_id ?? $b->id ?? 0));
+    }
+    public static function ordenar_productos(array $lista, $por_categoria = true)
+    {
+        usort($lista, function ($a, $b) use ($por_categoria) { return Almacen_model::comparar_productos($a, $b, $por_categoria); });
+        return $lista;
+    }
+
+    private function filtrar_productos($buscar, $estado, $categoria = '')
+    {
+        if ($categoria !== '') $this->db->where('categoria', $categoria);
         if ($buscar !== '') {
             $this->db->group_start()->like('descripcion', $buscar)->or_like('codigo', $buscar)
                 ->or_like('marca', $buscar)->or_like('categoria', $buscar)->group_end();
@@ -24,12 +59,12 @@ class Almacen_model extends CI_Model
         return $this->db->count_all_results('almacen_productos');
     }
 
-    public function productos($buscar = '', $estado = '', $limite = null, $offset = 0)
+    public function productos($buscar = '', $estado = '', $limite = null, $offset = 0, $categoria = '')
     {
-        $this->filtrar_productos($buscar, $estado);
+        $this->filtrar_productos($buscar, $estado, $categoria);
         if ($limite !== null) $this->db->limit((int) $limite, max(0, (int) $offset));
         $this->seleccionar_valores_stock();
-        return $this->db->order_by('descripcion')->order_by('unidad')->order_by('id')->get('almacen_productos')->result();
+        return self::ordenar_productos($this->db->order_by('descripcion')->order_by('unidad')->order_by('id')->get('almacen_productos')->result(), false);
     }
 
     private function valor_stock_sql($precio)
@@ -42,8 +77,9 @@ class Almacen_model extends CI_Model
         $this->db->select('*, '.$this->valor_stock_sql('COALESCE(precio_real, precio_valorado)').' AS valor_stock_real, '.$this->valor_stock_sql('precio_valorado').' AS valor_stock_valorado', false);
     }
 
-    public function resumen_stock()
+    public function resumen_stock($categoria = '')
     {
+        if ($categoria !== '') $this->db->where('categoria', $categoria);
         return $this->db->select('COALESCE(SUM('.$this->valor_stock_sql('COALESCE(precio_real, precio_valorado)').'), 0) AS valor_real, COALESCE(SUM('.$this->valor_stock_sql('precio_valorado').'), 0) AS valor_valorado, COALESCE(SUM(CASE WHEN stock_confirmado = 0 THEN 1 ELSE 0 END), 0) AS pendientes', false)->get('almacen_productos')->row();
     }
 
@@ -64,7 +100,7 @@ class Almacen_model extends CI_Model
         return $this->db->order_by('id', 'DESC')->get_where('almacen_movimientos', array('producto_id' => $id))->result();
     }
 
-    const CATEGORIAS = array('MATERIALES' => 'Materiales', 'IMPLEMENTOS' => 'Implementos', 'VENENOS' => 'Venenos', 'UNIFORMES' => 'Uniformes y EPP');
+    const CATEGORIAS = array('MATERIALES' => 'Materiales', 'IMPLEMENTOS' => 'Implementos', 'VENENOS' => 'Venenos', 'UNIFORMES' => 'Uniformes y EPP', 'ECONOMATO' => 'Economato');
     public function guardar($id, $data, $stock, $usuario)
     {
         if (!isset($data['precio_real']) || $data['precio_real'] === '') $data['precio_real'] = $data['precio_valorado'];

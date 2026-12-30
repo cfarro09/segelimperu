@@ -1,7 +1,37 @@
 <?php
 defined('BASEPATH') OR exit('No direct script access allowed');
+require_once APPPATH.'models/Almacen_model.php'; // orden de productos con tallas
 class Almacen_compras_model extends CI_Model
 {
+    // Todos los precios de compra se registran con IGV; el precio real (sin IGV) se calcula.
+    const IGV=0.18;
+    public static function sin_igv($monto) { return round((float)$monto/(1+self::IGV),2); }
+    /**
+     * Elimina una orden en borrador (consolidada o manual). Sus asignaciones quedan libres para la próxima
+     * consolidación. Las aprobadas se reabren antes; las recibidas no se eliminan porque ya sumaron stock.
+     */
+    public function eliminar($id)
+    {
+        $referencia=$this->obtener($id);
+        if(!$referencia) return 'La orden de compra no existe.';
+        $nombre='almacen-compra-'.$referencia->periodo;
+        $q=$this->db->query('SELECT GET_LOCK(?, 5) AS tomado',array($nombre));
+        if(!$q || !$q->row()->tomado) return 'Hay otra operación de almacén en este mes. Intenta nuevamente.';
+        try {
+            $this->db->trans_begin();
+            $o=$this->db->query('SELECT * FROM almacen_compras WHERE id=? FOR UPDATE',array($id))->row();
+            if(!$o) { $this->db->trans_rollback(); return 'La orden de compra no existe.'; }
+            if($o->estado==='aprobada') { $this->db->trans_rollback(); return 'La orden está aprobada. Reábrela primero para poder eliminarla.'; }
+            if($o->estado!=='borrador') { $this->db->trans_rollback(); return 'Una orden recibida no se puede eliminar: ya sumó stock al almacén. Corrige con un ajuste de inventario.'; }
+            $ok=$this->db->where('compra_id',$id)->delete('almacen_compra_asignaciones') && $this->db->where('compra_id',$id)->delete('almacen_compra_detalles') && $this->db->where('id',$id)->delete('almacen_compras');
+            if(!$ok || !$this->db->trans_status()) { $this->db->trans_rollback(); return 'No se pudo eliminar la orden de compra.'; }
+            $this->db->trans_commit(); return true;
+        } finally { $this->db->query('SELECT RELEASE_LOCK(?)',array($nombre)); }
+    }
+    // Lo que falta entregar de una línea de asignación (alias d): aprobado menos lo ya entregado en adelantos o repartos.
+    const PENDIENTE="GREATEST(d.cantidad-COALESCE((SELECT SUM(dd.cantidad) FROM almacen_despacho_detalles dd JOIN almacen_despachos s ON s.id=dd.despacho_id WHERE s.asignacion_id=d.asignacion_id AND dd.producto_id=d.producto_id),0),0)";
+    // La asignación aún tiene algo por entregar (alias a). Las entregadas por completo ya no se compran.
+    const CON_PENDIENTE="EXISTS (SELECT 1 FROM almacen_asignacion_detalles d WHERE d.asignacion_id=a.id AND d.cantidad>0 AND GREATEST(d.cantidad-COALESCE((SELECT SUM(dd.cantidad) FROM almacen_despacho_detalles dd JOIN almacen_despachos s ON s.id=dd.despacho_id WHERE s.asignacion_id=d.asignacion_id AND dd.producto_id=d.producto_id),0),0)>0)";
     public function __construct(){parent::__construct();$this->load->database();}
     public function obtener($id){return $this->db->get_where('almacen_compras',array('id'=>$id))->row();}
     // Varias órdenes por mes, en orden de generación (OC-202610-01, -02, ...).
@@ -11,20 +41,23 @@ class Almacen_compras_model extends CI_Model
     // Aprobadas sin despachar que aún no están en ninguna orden: las que generaría o sumaría la próxima consolidación.
     public function nuevas($periodo)
     {
-        return (int)$this->db->query("SELECT COUNT(*) AS n FROM almacen_asignaciones a JOIN almacen_clientes c ON c.id=a.cliente_id WHERE a.periodo=? AND a.estado='aprobado' AND c.activo=1 AND NOT EXISTS (SELECT 1 FROM almacen_despachos s WHERE s.asignacion_id=a.id) AND NOT EXISTS (SELECT 1 FROM almacen_compra_asignaciones l WHERE l.asignacion_id=a.id)",array($periodo))->row()->n;
+        return (int)$this->db->query("SELECT COUNT(*) AS n FROM almacen_asignaciones a JOIN almacen_clientes c ON c.id=a.cliente_id WHERE a.periodo=? AND a.estado='aprobado' AND c.activo=1 AND ".self::CON_PENDIENTE." AND NOT EXISTS (SELECT 1 FROM almacen_compra_asignaciones l WHERE l.asignacion_id=a.id)",array($periodo))->row()->n;
     }
     // conteo_actual: si el producto tiene hoy conteo físico (puede haberse contado después de consolidar).
-    public function detalles($id){return $this->db->select('d.*, p.stock_confirmado AS conteo_actual')->from('almacen_compra_detalles d')->join('almacen_productos p','p.id=d.producto_id','left')->where('d.compra_id',$id)->order_by('d.descripcion')->order_by('d.producto_id')->get()->result();}
-    public function asignaciones($id){return $this->db->select('a.*,c.nombre,s.id AS despacho_id')->join('almacen_asignaciones a','a.id=l.asignacion_id')->join('almacen_clientes c','c.id=a.cliente_id')->join('almacen_despachos s','s.asignacion_id=a.id','left')->where('l.compra_id',$id)->order_by('c.nombre')->get('almacen_compra_asignaciones l')->result();}
+    public function detalles($id){$r=$this->db->select('d.*, p.stock_confirmado AS conteo_actual')->from('almacen_compra_detalles d')->join('almacen_productos p','p.id=d.producto_id','left')->where('d.compra_id',$id)->order_by('d.descripcion')->order_by('d.producto_id')->get()->result(); return Almacen_model::ordenar_productos($r,false);}
+    public function asignaciones($id){return $this->db->select('a.*,c.nombre,(SELECT MAX(s.id) FROM almacen_despachos s WHERE s.asignacion_id=a.id) AS despacho_id',false)->join('almacen_asignaciones a','a.id=l.asignacion_id')->join('almacen_clientes c','c.id=a.cliente_id')->where('l.compra_id',$id)->order_by('c.nombre')->order_by('a.id')->get('almacen_compra_asignaciones l')->result();}
     public function cantidades_por_cliente($id)
     {
         // Only the assignments included in this order; keep received history visible.
-        $lineas=$this->db->select('d.producto_id,a.cliente_id,d.cantidad')
+        // Por asignación: un cliente puede tener asignaciones adicionales en el mismo mes (una columna cada una).
+        // En una orden abierta se muestra lo pendiente (cuadra con el consolidado); en las cerradas, lo aprobado.
+        $abierta=$this->db->get_where('almacen_compras',array('id'=>$id,'estado'=>'borrador'))->num_rows()>0;
+        $lineas=$this->db->select('d.producto_id,a.id AS asignacion_id,'.($abierta?self::PENDIENTE.' AS cantidad':'d.cantidad'),false)
             ->join('almacen_asignaciones a','a.id=l.asignacion_id')
             ->join('almacen_asignacion_detalles d','d.asignacion_id=a.id')
             ->where('l.compra_id',$id)->get('almacen_compra_asignaciones l')->result();
         $cantidades=array();
-        foreach($lineas as $linea) $cantidades[$linea->producto_id][$linea->cliente_id]=$linea->cantidad;
+        foreach($lineas as $linea) $cantidades[$linea->producto_id][$linea->asignacion_id]=$linea->cantidad;
         return $cantidades;
     }
     public function consolidar($periodo,$usuario)
@@ -43,17 +76,19 @@ class Almacen_compras_model extends CI_Model
     {
         // Una sola orden abierta (borrador) por mes; las recibidas quedan cerradas con sus asignaciones.
         $compra=$this->db->query("SELECT * FROM almacen_compras WHERE periodo=? AND estado='borrador' AND tipo='consolidada' ORDER BY numero DESC LIMIT 1 FOR UPDATE",array($periodo))->row();
-        $q=$this->db->query("SELECT a.id FROM almacen_asignaciones a JOIN almacen_clientes c ON c.id=a.cliente_id WHERE a.periodo=? AND a.estado='aprobado' AND c.activo=1 AND NOT EXISTS (SELECT 1 FROM almacen_despachos s WHERE s.asignacion_id=a.id) AND NOT EXISTS (SELECT 1 FROM almacen_compra_asignaciones l JOIN almacen_compras o ON o.id=l.compra_id WHERE l.asignacion_id=a.id AND o.estado<>'borrador') ORDER BY a.id FOR UPDATE",array($periodo));
+        $q=$this->db->query("SELECT a.id FROM almacen_asignaciones a JOIN almacen_clientes c ON c.id=a.cliente_id WHERE a.periodo=? AND a.estado='aprobado' AND c.activo=1 AND ".self::CON_PENDIENTE." AND NOT EXISTS (SELECT 1 FROM almacen_compra_asignaciones l JOIN almacen_compras o ON o.id=l.compra_id WHERE l.asignacion_id=a.id AND o.estado<>'borrador') ORDER BY a.id FOR UPDATE",array($periodo));
         if(!$q)return array('error'=>'No se pudieron verificar las asignaciones. Intenta nuevamente.');
         $aprobadas=$q->result();
         if(!$aprobadas && !$compra)return array('error'=>'No hay asignaciones aprobadas nuevas desde la última orden de compra.');
         // Stock libre = stock + lo que llegará en órdenes aprobadas aún no recibidas
         // - lo reservado para asignaciones de órdenes anteriores (aprobadas o recibidas) que aún no se despachan.
         $comprometido=array(); $entrante=array();
-        foreach($this->db->query("SELECT d.producto_id, SUM(d.cantidad) AS cantidad FROM almacen_asignacion_detalles d JOIN almacen_asignaciones a ON a.id=d.asignacion_id JOIN almacen_compra_asignaciones l ON l.asignacion_id=a.id JOIN almacen_compras o ON o.id=l.compra_id WHERE a.estado='aprobado' AND o.estado<>'borrador' AND d.cantidad>0 AND NOT EXISTS (SELECT 1 FROM almacen_despachos s WHERE s.asignacion_id=a.id) GROUP BY d.producto_id")->result() as $r) $comprometido[$r->producto_id]=(float)$r->cantidad;
+        // Con adelantos, solo lo que falta entregar sigue comprometido.
+        foreach($this->db->query("SELECT d.producto_id, SUM(GREATEST(d.cantidad-COALESCE((SELECT SUM(dd.cantidad) FROM almacen_despacho_detalles dd JOIN almacen_despachos s ON s.id=dd.despacho_id WHERE s.asignacion_id=a.id AND dd.producto_id=d.producto_id),0),0)) AS cantidad FROM almacen_asignacion_detalles d JOIN almacen_asignaciones a ON a.id=d.asignacion_id JOIN almacen_compra_asignaciones l ON l.asignacion_id=a.id JOIN almacen_compras o ON o.id=l.compra_id WHERE a.estado='aprobado' AND o.estado<>'borrador' AND d.cantidad>0 GROUP BY d.producto_id")->result() as $r) $comprometido[$r->producto_id]=(float)$r->cantidad;
         foreach($this->db->query("SELECT d.producto_id, SUM(d.cantidad) AS cantidad FROM almacen_compra_detalles d JOIN almacen_compras o ON o.id=d.compra_id WHERE o.estado='aprobada' GROUP BY d.producto_id")->result() as $r) $entrante[$r->producto_id]=(float)$r->cantidad;
         $ids=array_map(function($a){return $a->id;},$aprobadas);
-        $productos=$ids?$this->db->select('producto_id,SUM(cantidad) AS solicitado,MIN(unidad) AS unidad_min,MAX(unidad) AS unidad_max',false)->where_in('asignacion_id',$ids)->where('cantidad >',0)->group_by('producto_id')->order_by('producto_id')->get('almacen_asignacion_detalles')->result():array();
+        // Se compra solo lo pendiente: lo adelantado ya salió del stock.
+        $productos=$ids?$this->db->select('d.producto_id,SUM('.self::PENDIENTE.') AS solicitado,MIN(d.unidad) AS unidad_min,MAX(d.unidad) AS unidad_max',false)->from('almacen_asignacion_detalles d')->where_in('d.asignacion_id',$ids)->where('d.cantidad >',0)->group_by('d.producto_id')->having('solicitado >',0)->order_by('d.producto_id')->get()->result():array();
         if($ids && !$productos)return array('error'=>'Las asignaciones aprobadas no contienen productos.');
         $previos=array();if($compra)foreach($this->detalles($compra->id) as $d)$previos[$d->producto_id]=$d;
         $lineas=array();$total=0;
@@ -95,12 +130,12 @@ class Almacen_compras_model extends CI_Model
         $incluidas=array_column($this->db->select('asignacion_id AS id')->where('compra_id',$id)->order_by('asignacion_id')->get('almacen_compra_asignaciones')->result(),'id');
         $aprobadas=array();
         if($incluidas){
-            $q=$this->db->query("SELECT a.id FROM almacen_asignaciones a JOIN almacen_clientes c ON c.id=a.cliente_id WHERE a.id IN (".implode(',',array_fill(0,count($incluidas),'?')).") AND a.estado='aprobado' AND c.activo=1 AND NOT EXISTS (SELECT 1 FROM almacen_despachos s WHERE s.asignacion_id=a.id) ORDER BY a.id FOR UPDATE",$incluidas);
+            $q=$this->db->query("SELECT a.id FROM almacen_asignaciones a JOIN almacen_clientes c ON c.id=a.cliente_id WHERE a.id IN (".implode(',',array_fill(0,count($incluidas),'?')).") AND a.estado='aprobado' AND c.activo=1 AND ".self::CON_PENDIENTE." ORDER BY a.id FOR UPDATE",$incluidas);
             if(!$q)return false;
             $aprobadas=array_column($q->result(),'id');
         }
         if($aprobadas!==$incluidas)return false;
-        $actuales=$aprobadas?$this->db->select('producto_id,SUM(cantidad) AS solicitado',false)->where_in('asignacion_id',$aprobadas)->where('cantidad >',0)->group_by('producto_id')->order_by('producto_id')->get('almacen_asignacion_detalles')->result():array();
+        $actuales=$aprobadas?$this->db->select('d.producto_id,SUM('.self::PENDIENTE.') AS solicitado',false)->from('almacen_asignacion_detalles d')->where_in('d.asignacion_id',$aprobadas)->where('d.cantidad >',0)->group_by('d.producto_id')->having('solicitado >',0)->order_by('d.producto_id')->get()->result():array();
         if(count($actuales)!==count($detalles))return false;
         foreach($actuales as $i=>$actual) if($actual->producto_id!=$detalles[$i]->producto_id || round((float)$actual->solicitado*1000)!==round((float)$detalles[$i]->solicitado*1000)) return false;
         return true;

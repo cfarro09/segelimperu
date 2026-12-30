@@ -88,6 +88,8 @@ class Almacen_guia_pdf extends FPDF
         list($serie,$numero)=explode('-',Almacen_despachos_model::numero($d));
         $this->SetXY(124,31); $this->SetFont('Arial','B',15); $this->Cell(30,9,$serie.' -',0,0,'R');
         $this->SetTextColor(200,30,30); $this->Cell(46,9,$this->texto('N° ').$numero,0,0,'C');
+        // Los adelantos se distinguen a simple vista del reparto mensual.
+        if (($d->tipo ?? 'reparto')==='adelanto') { $this->SetXY(124,41.3); $this->SetFont('Arial','B',9); $this->Cell(76,3.6,'ADELANTO DE MATERIALES',0,0,'C'); }
         if ($this->PageNo()===1) $this->datos_traslado($d);
         else $this->SetY(45);
         $this->cabecera_tabla();
@@ -157,7 +159,7 @@ class Almacen_guia_pdf extends FPDF
             if ($n===13) { $this->SetFont('Arial','B',9); $this->SetXY($xs[$c]+$ancho-5,$yy-0.2); $this->Cell(3.2,4,'X',0,0,'C'); }
         }
         $this->SetXY(136,$y+19); $this->SetFont('Arial','B',7); $this->SetTextColor(20);
-        $this->MultiCell(60,3.4,$this->texto('Entrega de materiales · Asignación '.$d->periodo.' #'.$d->asignacion_id),0,'L');
+        $this->MultiCell(60,3.4,$this->texto((($d->tipo ?? 'reparto')==='adelanto'?'ADELANTO DE MATERIALES':'Entrega de materiales').' · Asignación '.$d->periodo.' #'.$d->asignacion_id),0,'L');
         // Firmas: recuadros altos para que entren el sello y la firma.
         $y+=30;
         foreach (array(array(10,'SEGELIMPERÚ S.A.C. · ALMACÉN','SELLO Y FIRMA'),array(107,'RECIBÍ CONFORME','SELLO, NOMBRE, DNI Y FIRMA')) as $c) {

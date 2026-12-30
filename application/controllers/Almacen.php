@@ -49,10 +49,12 @@ class Almacen extends CI_Controller
     {
         $buscar = $this->input->get('buscar');
         $buscar = is_string($buscar) ? trim($buscar) : '';
+        // Economato (útiles de oficina) tiene su propio acceso: la misma pantalla filtrada por categoría.
+        $categoria = $this->input->get('categoria') === 'ECONOMATO' ? 'ECONOMATO' : '';
         $this->pagina('productos', array(
-            'productos' => $this->Almacen_model->productos('', ''),
-            'resumen_stock' => $this->Almacen_model->resumen_stock(),
-            'buscar' => $buscar
+            'productos' => $this->Almacen_model->productos('', '', null, 0, $categoria),
+            'resumen_stock' => $this->Almacen_model->resumen_stock($categoria),
+            'buscar' => $buscar, 'categoria' => $categoria
         ));
     }
 
@@ -60,6 +62,7 @@ class Almacen extends CI_Controller
     {
         $p = $id ? $this->Almacen_model->producto((int) $id) : null;
         if ($id && !$p) { show_404(); return; }
+        if (!$p && $this->input->get('categoria') === 'ECONOMATO') $p = (object) array('id'=>0, 'categoria'=>'ECONOMATO', 'precio_real'=>null, 'precio_valorado'=>'', 'stock'=>'0', 'activo'=>1);
         if($this->input->is_ajax_request()) { $this->formulario_modal('producto',$p); return; }
         $this->pagina('producto', array('producto' => $p, 'errores' => array()));
     }
@@ -88,7 +91,7 @@ class Almacen extends CI_Controller
             elseif (!$this->decimal($v, 2)) { $errores[] = 'El '.$campo.' debe ser un monto positivo o cero, con hasta 2 decimales.'; $data[$campo] = $v; }
             else $data[$campo] = $v;
         }
-        if (!isset(Almacen_model::CATEGORIAS[$data['categoria']])) $errores[] = 'Elige la categoría: Materiales, Implementos o Venenos.';
+        if (!isset(Almacen_model::CATEGORIAS[$data['categoria']])) $errores[] = 'Elige la categoría del producto.';
         // Vencimiento opcional en mes/año (se guarda el último día del mes).
         $vence = $this->input->post('vencimiento'); $data['vencimiento'] = null;
         if (is_string($vence) && $vence !== '') {
@@ -105,7 +108,7 @@ class Almacen extends CI_Controller
                     $p=$id?$this->Almacen_model->producto($id):$this->Almacen_model->producto_por_codigo($data['codigo']);
                     $this->respuesta_json(array('ok'=>true,'id'=>(int)$p->id,'fila'=>$this->load->view('almacen/producto_fila',array('p'=>$p),true),'mensaje'=>'Producto guardado.')); return;
                 }
-                $this->session->set_flashdata('almacen_ok', 'Producto guardado.'); redirect('almacen/productos'); return;
+                $this->session->set_flashdata('almacen_ok', 'Producto guardado.'); redirect('almacen/productos'.($data['categoria'] === 'ECONOMATO' ? '?categoria=ECONOMATO' : '')); return;
             }
             $errores[] = $resultado;
         }
@@ -298,7 +301,7 @@ class Almacen extends CI_Controller
         $periodo = date('Y-m');
         $data = array();
         $data['asignaciones'] = $this->Almacen_asignaciones_model->listar($cliente_id, $periodo, null, 0, '', $this->supervisor_actual());
-        foreach ($data['asignaciones'] as $a) $a->saldo_acumulado = $this->Almacen_asignaciones_model->saldo_anterior($a->cliente_id, $a->periodo) + $a->presupuesto - $a->total;
+        foreach ($data['asignaciones'] as $a) { $this->Almacen_asignaciones_model->preparar_mes($a); $a->saldo_acumulado = $this->Almacen_asignaciones_model->saldo_anterior($a->cliente_id, $a->periodo) + $a->presupuesto - $a->total; }
         $data['clientes'] = $this->Almacen_clientes_model->listar('', '', null, 0, $this->supervisor_actual());
         $data['cliente_id'] = $cliente_id; $data['periodo'] = $periodo;
         $this->pagina('asignaciones', $data);
@@ -319,7 +322,7 @@ class Almacen extends CI_Controller
             $asignacion = $datos['asignaciones'] ? $datos['asignaciones'][0] : null;
         }
         if ($asignacion) {
-            $datos['asignacion'] = $asignacion;
+            $datos['asignacion'] = $this->Almacen_asignaciones_model->preparar_mes($asignacion);
             $datos['detalles'] = $this->Almacen_asignaciones_model->detalles($asignacion->id);
             $datos['saldo_anterior'] = $this->Almacen_asignaciones_model->saldo_anterior($cliente_id, $asignacion->periodo);
         }
@@ -338,7 +341,10 @@ class Almacen extends CI_Controller
         $data=array();
         $data['asignaciones']=$this->Almacen_asignaciones_model->listar($cliente_id,$periodo,null,0,$estado);
         $despachos=$this->Almacen_despachos_model->del_mes($periodo);
+        $entregas=$this->Almacen_despachos_model->estados_entrega(array_map(function($a){return $a->id;},$data['asignaciones']));
         foreach($data['asignaciones'] as $a) {
+            $a->entrega=$entregas[(int)$a->id] ?? 'ninguna';
+            $this->Almacen_asignaciones_model->preparar_mes($a);
             $a->saldo_acumulado=$this->Almacen_asignaciones_model->saldo_anterior($a->cliente_id,$a->periodo)+$a->presupuesto-$a->total;
             $a->despacho=$despachos[$a->id] ?? null;
         }
@@ -370,6 +376,27 @@ class Almacen extends CI_Controller
         redirect('almacen/revisar_asignacion/'.(int) $id);
     }
 
+    private function puede_eliminar_adicional($a)
+    {
+        if (!$a || !$a->id || ($a->numero ?? 1) < 2 || !Almacen_acceso::permite($this->session->userdata('tipo_usu'), 'almacen', 'eliminar_asignacion')) return false;
+        $this->load->model('Almacen_compras_model');
+        return $this->Almacen_asignaciones_model->restriccion_eliminar($a, $this->session->userdata('tipo_usu') === 'SP') === '';
+    }
+
+    public function eliminar_asignacion()
+    {
+        $this->validar_post(); $this->cargar_clientes(); $this->load->model('Almacen_compras_model');
+        $id = $this->input->post('id');
+        if (!is_string($id) || !ctype_digit($id) || strlen($id) > 9) { show_error('Asignación inválida.', 400); return; }
+        $a = $this->Almacen_asignaciones_model->obtener((int) $id);
+        if (!$a || !$this->cliente_visible($this->Almacen_clientes_model->obtener($a->cliente_id))) { show_404(); return; }
+        $volver = $this->input->post('volver') === 'revision' ? 'revision' : 'asignacion';
+        $r = $this->Almacen_asignaciones_model->eliminar_adicional((int) $id, (int) $this->session->userdata('id_usu'), $this->session->userdata('tipo_usu') === 'SP');
+        if (!is_array($r)) { $this->session->set_flashdata('almacen_error', $r); redirect($volver === 'revision' ? 'almacen/revisar_asignacion/'.(int) $id : 'almacen/asignacion/'.(int) $id); return; }
+        $this->session->set_flashdata('almacen_ok', 'Asignación adicional #'.(int) $id.' eliminada. Se mantiene la principal del mes.');
+        redirect(($volver === 'revision' ? 'almacen/revisar_asignacion/' : 'almacen/asignacion/').$r['principal']);
+    }
+
     public function revisar_asignacion($id)
     {
         $this->cargar_clientes(); $a=$this->Almacen_asignaciones_model->obtener((int)$id);
@@ -383,7 +410,13 @@ class Almacen extends CI_Controller
         $restriccion=$this->Almacen_asignaciones_model->restriccion_ajuste($a);
         $permiso=Almacen_acceso::permite($this->session->userdata('tipo_usu'),'almacen','guardar_revision_asignacion');
         $this->output->set_header('Cache-Control: private, no-store');
-        $this->pagina('revision_asignacion',array('asignacion'=>$a,'despacho'=>$this->Almacen_despachos_model->de_asignacion($a->id),'cliente'=>$this->Almacen_clientes_model->obtener($a->cliente_id),'detalles'=>$this->Almacen_asignaciones_model->detalles($a->id),'saldo_anterior'=>$this->Almacen_asignaciones_model->saldo_anterior($a->cliente_id,$a->periodo),'eventos'=>$this->Almacen_asignaciones_model->eventos($a->id),
+        $a=$this->Almacen_asignaciones_model->preparar_mes(clone $a);
+        $a->entrega=$this->Almacen_despachos_model->estado_entrega($a->id);
+        $this->load->model('Almacen_compras_model');
+        $puede_eliminar=($a->numero ?? 1)>1 && Almacen_acceso::permite($this->session->userdata('tipo_usu'),'almacen','eliminar_asignacion')
+            && $this->Almacen_asignaciones_model->restriccion_eliminar($a,$this->session->userdata('tipo_usu')==='SP')==='';
+        $this->pagina('revision_asignacion',array('asignacion'=>$a,'puede_eliminar'=>$puede_eliminar,'despacho'=>$this->Almacen_despachos_model->de_asignacion($a->id),
+            'entregas'=>$this->Almacen_despachos_model->entregas($a->id),'entregado'=>$this->Almacen_despachos_model->entregado($a->id),'cliente'=>$this->Almacen_clientes_model->obtener($a->cliente_id),'detalles'=>$this->Almacen_asignaciones_model->detalles($a->id),'saldo_anterior'=>$this->Almacen_asignaciones_model->saldo_anterior($a->cliente_id,$a->periodo),'eventos'=>$this->Almacen_asignaciones_model->eventos($a->id),
             'puede_anular'=>in_array($this->session->userdata('tipo_usu'),array('AD','SA'),true) && $a->estado==='aprobado',
             'puede_ajustar_cantidades'=>$permiso && $restriccion==='', 'restriccion_ajuste'=>$restriccion,'errores'=>$errores,'cantidades_revision'=>$cantidades,'revision_formulario'=>$revision===null?$a->revision:$revision));
     }
@@ -417,7 +450,7 @@ class Almacen extends CI_Controller
     public function despacho($id)
     {
         $this->load->model('Almacen_despachos_model');
-        $datos=$this->Almacen_despachos_model->preparar((int)$id);
+        $datos=$this->Almacen_despachos_model->preparar((int)$id,$this->input->get('tipo')==='adelanto'?'adelanto':'reparto');
         if (!$datos) { show_404(); return; }
         $datos['token']=$this->session->userdata('almacen_token');
         $datos['en_modal']=$this->input->is_ajax_request();
@@ -431,21 +464,26 @@ class Almacen extends CI_Controller
         $this->validar_post(); $this->cargar_clientes(); $this->load->model('Almacen_despachos_model');
         $id=$this->input->post('id'); $revision=$this->input->post('revision');
         foreach (array($id,$revision) as $v) if (!is_string($v) || !ctype_digit($v) || strlen($v)>9 || (int)$v<1) { show_error('Asignación inválida.',400); return; }
-        $r=$this->Almacen_despachos_model->despachar((int)$id,(int)$revision,(int)$this->session->userdata('id_usu'));
+        $tipo=$this->input->post('tipo')==='adelanto'?'adelanto':'reparto';
+        $base=$this->input->post('base_entregas'); $base=is_string($base)&&ctype_digit($base)?(int)$base:null;
+        $cantidades=$this->input->post('cantidades'); $cantidades=is_array($cantidades)?$cantidades:null;
+        $r=$this->Almacen_despachos_model->despachar((int)$id,(int)$revision,(int)$this->session->userdata('id_usu'),$tipo,$cantidades,$base);
         if (!isset($r['id'])) {
             if ($this->input->is_ajax_request()) $this->respuesta_json(array('ok'=>false,'errores'=>$r['errores']),422);
-            else { $this->session->set_flashdata('almacen_error',implode(' ',$r['errores'])); redirect('almacen/despacho/'.(int)$id); }
+            else { $this->session->set_flashdata('almacen_error',implode(' ',$r['errores'])); redirect('almacen/despacho/'.(int)$id.($tipo==='adelanto'?'?tipo=adelanto':'')); }
             return;
         }
-        $mensaje=$r['existente']?'Esta asignación ya fue despachada.':'Despacho registrado. El stock fue actualizado.';
+        $mensaje=$r['existente']?'Esta entrega ya estaba registrada.':($tipo==='adelanto'?'Adelanto registrado. El stock fue actualizado y lo demás queda pendiente.':'Despacho registrado. El stock fue actualizado.');
         if (!$this->input->is_ajax_request()) { redirect('almacen/guia_salida/'.(int)$r['id']); return; }
         $s=$this->Almacen_despachos_model->obtener($r['id']);
         $a=$this->Almacen_asignaciones_model->obtener((int)$id);
         $cliente=$this->Almacen_clientes_model->obtener($a->cliente_id);
-        $a->nombre=$cliente->nombre; $a->despacho=$s;
+        $a->nombre=$cliente->nombre; $a->despacho=$s; $this->Almacen_asignaciones_model->preparar_mes($a);
+        $a->entrega=$this->Almacen_despachos_model->estado_entrega($a->id);
         $a->saldo_acumulado=$this->Almacen_asignaciones_model->saldo_anterior($a->cliente_id,$a->periodo)+$a->presupuesto-$a->total;
         $this->respuesta_json(array('ok'=>true,'id'=>(int)$id,'fila'=>$this->load->view('almacen/revision_asignacion_fila',array('a'=>$a),true),
             'acciones'=>$this->load->view('almacen/despacho_acciones',array('asignacion'=>$a,'despacho'=>$s),true),
+            'estado_html'=>$this->load->view('almacen/entrega_estado',array('entrega'=>$a->entrega),true),
             'pendientes_despacho'=>$this->Almacen_despachos_model->pendientes($a->periodo),
             'nuevas_compra'=>$this->nuevas_compra($a->periodo),
             'guia_url'=>site_url('almacen/guia_salida/'.$s->id),'mensaje'=>$mensaje));
@@ -492,6 +530,18 @@ class Almacen extends CI_Controller
         redirect($this->ruta_compra($o->periodo,$o->id));
     }
     private function puede_editar_presupuesto() { return $this->session->userdata('tipo_usu') !== 'CM'; }
+    public function eliminar_compra()
+    {
+        $this->validar_post(); $this->load->model('Almacen_compras_model');
+        if(!$this->puede_aprobar_compra()) { show_error('Solo Administración puede eliminar órdenes de compra.',403); return; }
+        $id=$this->input->post('id');
+        if(!is_string($id) || !ctype_digit($id) || strlen($id)>9) { show_error('Orden inválida.',400); return; }
+        $o=$this->Almacen_compras_model->obtener((int)$id);
+        if(!$o) { show_404(); return; }
+        $r=$this->Almacen_compras_model->eliminar((int)$id);
+        $this->session->set_flashdata($r===true?'almacen_ok':'almacen_error',$r===true?'Orden '.Almacen_compras_model::codigo($o).' eliminada.'.($o->tipo==='consolidada'?' Sus asignaciones quedan libres para la próxima consolidación.':''):$r);
+        redirect($this->ruta_compra($o->periodo,$r===true?0:(int)$id));
+    }
     private function puede_aprobar_compra() { return in_array($this->session->userdata('tipo_usu'),array('AD','SA'),true); }
     private function nuevas_compra($periodo) { $this->load->model('Almacen_compras_model'); return $this->Almacen_compras_model->nuevas($periodo); }
     private function ruta_compra($periodo,$compra_id=0)
@@ -552,7 +602,7 @@ class Almacen extends CI_Controller
     public function imprimir_compra($id)
     {
         $this->load->model('Almacen_compras_model');$o=$this->Almacen_compras_model->obtener((int)$id);if(!$o){show_404();return;}
-        $datos=array('compra'=>$o,'detalles'=>$this->Almacen_compras_model->detalles($o->id),'vista_clientes'=>$this->input->get('vista')==='clientes');
+        $datos=array('compra'=>$o,'detalles'=>$this->Almacen_compras_model->detalles($o->id),'vista_clientes'=>$this->input->get('vista')==='clientes','sin_igv'=>$this->input->get('sin_igv')==='1');
         if($datos['vista_clientes']) {
             $datos['asignaciones']=$this->Almacen_compras_model->asignaciones($o->id);
             $datos['cantidades_clientes']=$this->Almacen_compras_model->cantidades_por_cliente($o->id);
@@ -563,24 +613,35 @@ class Almacen extends CI_Controller
     private function formulario_asignacion($asignacion, $cantidades = null, $errores = array(), $errores_cantidades = array(), $volver_asignaciones = false)
     {
         $cliente = $asignacion ? $this->Almacen_clientes_model->obtener($asignacion->cliente_id) : null;
+        $mes_asignaciones = $asignacion ? $this->Almacen_asignaciones_model->del_mes($asignacion->cliente_id, $asignacion->periodo) : array();
+        if ($asignacion) $asignacion = $this->Almacen_asignaciones_model->preparar_mes(clone $asignacion);
         $clientes=$this->Almacen_clientes_model->listar('', '1', null, 0, $this->supervisor_actual());
         foreach($clientes as $c) {
             $mes=$this->Almacen_asignaciones_model->por_cliente_periodo($c->id,date('Y-m'));
             $c->estado_mes=$mes?$mes->estado:'sin_registrar';
         }
         $productos = array();
-        // Los venenos (fumigación) no forman parte de la asignación mensual de materiales.
-        foreach ($this->Almacen_model->productos('', '1') as $p) { if (in_array($p->categoria, array('VENENOS', 'UNIFORMES'), true)) continue; $p->cantidad = 0; $productos[$p->id] = $p; }
+        // Venenos y uniformes no forman parte de la asignación mensual de materiales; el cliente de uniformes solo pide uniformes y EPP.
+        $solo_uniformes = Almacen_clientes_model::solo_uniformes($cliente);
+        foreach ($this->Almacen_model->productos('', '1') as $p) {
+            if ($solo_uniformes ? $p->categoria !== 'UNIFORMES' : in_array($p->categoria, array('VENENOS', 'UNIFORMES', 'ECONOMATO'), true)) continue;
+            $p->cantidad = 0; $productos[$p->id] = $p;
+        }
         if ($asignacion && $asignacion->id) foreach ($this->Almacen_asignaciones_model->detalles($asignacion->id) as $d) {
             $p = clone $d; $p->id = $d->producto_id;
             $productos[$p->id] = $p;
         }
         if ($cantidades !== null) foreach ($productos as $p) $p->cantidad = isset($cantidades[$p->id]) ? $cantidades[$p->id] : 0;
-        uasort($productos, function($a,$b) { $orden=array('MATERIALES'=>0,'IMPLEMENTOS'=>1); return (($orden[$a->categoria] ?? 2) - ($orden[$b->categoria] ?? 2)) ?: strcmp($a->categoria,$b->categoria) ?: strcmp($a->descripcion, $b->descripcion) ?: ($a->id - $b->id); });
+        uasort($productos, function($a,$b) { return Almacen_model::comparar_productos($a, $b); });
         $this->pagina('asignacion', array('asignacion' => $asignacion, 'cliente' => $cliente,
             'clientes' => $clientes, 'productos' => $productos,
             'saldo_anterior' => $cliente ? $this->Almacen_asignaciones_model->saldo_anterior($cliente->id, $asignacion->periodo) : 0,
-            'errores' => $errores, 'errores_cantidades' => $errores_cantidades, 'volver_asignaciones' => $volver_asignaciones));
+            'errores' => $errores, 'errores_cantidades' => $errores_cantidades, 'volver_asignaciones' => $volver_asignaciones,
+            'mes_asignaciones' => $mes_asignaciones, 'base_mes' => $asignacion && !$asignacion->id ? count($mes_asignaciones) : 0,
+            'puede_eliminar' => $this->puede_eliminar_adicional($asignacion),
+            // Se puede abrir una adicional cuando ninguna del mes está en borrador o devuelta para corrección.
+            'puede_adicional' => $asignacion && $asignacion->id && $cliente && $cliente->activo && $asignacion->periodo === date('Y-m')
+                && !array_filter($mes_asignaciones, function ($m) { return in_array($m->estado, array('borrador', 'rechazado'), true); })));
     }
 
     public function asignacion($id = 0)
@@ -605,11 +666,15 @@ class Almacen extends CI_Controller
             $c = $cliente_id ? $this->Almacen_clientes_model->obtener($cliente_id) : null;
             if ($c && !$this->cliente_visible($c)) { show_404(); return; }
             $periodo = $this->periodo_valido($periodo) ? $periodo : date('Y-m');
+            $presupuesto = $c ? $c->presupuesto : 0;
             if ($c && $c->activo) {
-                $existente = $this->Almacen_asignaciones_model->por_cliente_periodo($c->id, $periodo);
-                if ($existente) { redirect('almacen/asignacion/'.$existente->id.($origen?'?'.$origen:'')); return; }
+                $mes = $this->Almacen_asignaciones_model->del_mes($c->id, $periodo);
+                $abierta = null; foreach ($mes as $m) if (in_array($m->estado, array('borrador', 'rechazado'), true)) $abierta = $m;
+                // Sin ?nueva=1 (o si hay una en borrador/corrección) se abre la última del mes; con ?nueva=1, una adicional.
+                if ($mes && ($this->input->get('nueva') !== '1' || $abierta)) { $ir = $abierta ?: end($mes); redirect('almacen/asignacion/'.$ir->id.($origen?'?'.$origen:'')); return; }
+                if ($mes) $presupuesto = $mes[0]->presupuesto;
             }
-            $a = $c && $c->activo ? (object) array('id' => 0, 'cliente_id' => $c->id, 'periodo' => $periodo, 'presupuesto' => $c->presupuesto, 'observaciones' => '', 'revision' => 0, 'estado'=>'borrador', 'comentario_revision'=>'') : null;
+            $a = $c && $c->activo ? (object) array('id' => 0, 'cliente_id' => $c->id, 'periodo' => $periodo, 'presupuesto' => $presupuesto, 'observaciones' => '', 'revision' => 0, 'estado'=>'borrador', 'comentario_revision'=>'') : null;
         }
         $this->formulario_asignacion($a, null, array(), array(), $volver_asignaciones);
     }
@@ -626,7 +691,9 @@ class Almacen extends CI_Controller
         if (!$cliente || !$this->periodo_valido($periodo) || $periodo!==date('Y-m')) { show_error('Solo se pueden registrar asignaciones del mes actual.', 400); return; }
         $actual=(int)$id?$this->Almacen_asignaciones_model->obtener((int)$id):null;
         if((int)$id&&!$actual) { show_404();return; }
-        $presupuesto = $actual?$actual->presupuesto:$cliente->presupuesto; $observaciones = $this->input->post('observaciones'); $cantidades = $this->input->post('cantidades');
+        // Una adicional usa el presupuesto mensual ya registrado en el mes (todas las del mes guardan el mismo).
+        $del_mes = $actual ? null : $this->Almacen_asignaciones_model->por_cliente_periodo((int) $cliente_id, $periodo);
+        $presupuesto = $actual ? $actual->presupuesto : ($del_mes ? $del_mes->presupuesto : $cliente->presupuesto); $observaciones = $this->input->post('observaciones'); $cantidades = $this->input->post('cantidades');
         $accion=$this->input->post('accion');
         if(!in_array($accion,array('borrador','publicar'),true)) { show_error('Acción inválida.',400);return; }
         $errores = array(); $errores_cantidades = array();
@@ -647,8 +714,17 @@ class Almacen extends CI_Controller
                 } else $cantidades[$pid] = $normalizada;
             }
         }
+        if (!$errores && Almacen_clientes_model::solo_uniformes($cliente)) {
+            $previos = $actual ? array_column($this->Almacen_asignaciones_model->detalles($actual->id), 'producto_id') : array();
+            foreach ($cantidades as $pid => $cant) {
+                if ((float) $cant <= 0 || in_array((string) $pid, array_map('strval', $previos), true)) continue;
+                $p = ctype_digit((string) $pid) ? $this->Almacen_model->producto((int) $pid) : null;
+                if (!$p || $p->categoria !== 'UNIFORMES') { $errores[] = ($p ? $p->descripcion : 'Producto '.$pid).': este cliente solo puede pedir productos de Uniformes y EPP.'; $errores_cantidades[$pid] = 'Solo se permiten productos de Uniformes y EPP.'; }
+            }
+        }
         if (!$errores) {
-            $resultado = $this->Almacen_asignaciones_model->guardar((int)$id, (int)$revision, (int)$cliente_id, $periodo, $presupuesto, $cantidades, trim($observaciones), (int)$this->session->userdata('id_usu'), $accion==='publicar');
+            $base_mes = $this->input->post('base_mes'); $base_mes = is_string($base_mes) && ctype_digit($base_mes) ? (int) $base_mes : 0;
+            $resultado = $this->Almacen_asignaciones_model->guardar((int)$id, (int)$revision, (int)$cliente_id, $periodo, $presupuesto, $cantidades, trim($observaciones), (int)$this->session->userdata('id_usu'), $accion==='publicar', $base_mes);
             if (isset($resultado['id'])) { $this->session->set_flashdata('almacen_ok', $accion==='publicar'?'Asignación enviada a administración. Está pendiente de revisión.':'Borrador guardado correctamente.'); redirect('almacen/asignacion/'.$resultado['id'].($volver_asignaciones?'?origen=asignaciones':'')); return; }
             $errores[] = $resultado['error'];
         }
@@ -660,6 +736,7 @@ class Almacen extends CI_Controller
     {
         $this->cargar_clientes(); $a = $this->Almacen_asignaciones_model->obtener((int)$id);
         if (!$a || !$this->cliente_visible($this->Almacen_clientes_model->obtener($a->cliente_id))) { show_404(); return; }
+        $this->Almacen_asignaciones_model->preparar_mes($a);
         $this->load->view('almacen/asignacion_impresion', array('asignacion'=>$a, 'cliente'=>$this->Almacen_clientes_model->obtener($a->cliente_id), 'detalles'=>$this->Almacen_asignaciones_model->detalles($a->id), 'saldo_anterior'=>$this->Almacen_asignaciones_model->saldo_anterior($a->cliente_id,$a->periodo)));
     }
 
@@ -670,6 +747,7 @@ class Almacen extends CI_Controller
         if(!$a){show_404();return;}
         $c=$this->Almacen_clientes_model->obtener($a->cliente_id);
         if(!$this->cliente_visible($c)){show_404();return;}
+        $this->Almacen_asignaciones_model->preparar_mes($a);
         $this->load->library('Almacen_excel');
         $this->descargar_excel('asignacion-'.$a->id.'-'.$a->periodo.'.xlsx', $this->almacen_excel->asignacion($a,$c,$this->Almacen_asignaciones_model->detalles($a->id),$this->Almacen_asignaciones_model->saldo_anterior($a->cliente_id,$a->periodo)));
     }
@@ -697,7 +775,15 @@ class Almacen extends CI_Controller
         $sup = $this->cargos_supervisor();
         $this->pagina('cargos', array('cargos'=>$this->Almacen_cargos_model->listar($vista, $periodo, $sup), 'conteos'=>$this->Almacen_cargos_model->conteos($periodo, $sup),
             'vista'=>$vista, 'periodo'=>$periodo, 'puede_verificar'=>$this->puede_verificar_cargos(), 'puede_desverificar'=>in_array($this->session->userdata('tipo_usu'), array('AD','SA'), true),
-            'clientes'=>$this->Almacen_clientes_model->listar('', '1', null, 0, $sup)));
+            'clientes'=>$this->Almacen_clientes_model->listar('', '1', null, 0, $sup), 'subir'=>$this->cargo_para_subir($sup)));
+    }
+    // Respaldo si la ventana emergente no abre en el navegador: ?subir=ID muestra el formulario en la misma página.
+    private function cargo_para_subir($sup)
+    {
+        $id = $this->input->get('subir');
+        if (!is_string($id) || !ctype_digit($id)) return null;
+        $k = $this->Almacen_cargos_model->obtener((int) $id);
+        return $k && !$k->verificado_en && $this->Almacen_cargos_model->visible($k, $sup) ? $k : null;
     }
 
     // Valida el archivo subido (tipo real por contenido, no por extensión) y lo guarda fuera de la carpeta pública.
@@ -705,13 +791,38 @@ class Almacen extends CI_Controller
     {
         $f = $_FILES['archivo'] ?? null;
         if (!$f || !is_array($f) || ($f['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) return array('error'=>'Adjunta la foto o el PDF de la guía firmada.');
-        if (in_array($f['error'], array(UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE), true)) return array('error'=>'El archivo supera 2 MB. Si es PDF, redúcelo; las fotos se comprimen solas.');
+        if (in_array($f['error'], array(UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE), true)) return array('error'=>'El archivo supera 12 MB. Si es PDF, redúcelo; si es foto, tómala de nuevo.');
         if ($f['error'] !== UPLOAD_ERR_OK || !is_uploaded_file($f['tmp_name'])) return array('error'=>'No se pudo recibir el archivo. Intenta de nuevo.');
         $tipo = (new finfo(FILEINFO_MIME_TYPE))->file($f['tmp_name']);
         if (!isset(Almacen_cargos_model::TIPOS[$tipo])) return array('error'=>'Formato no admitido. Sube una foto (JPG, PNG, WEBP) o un PDF.');
+        if ($tipo === 'application/pdf' && $f['size'] > 2 * 1024 * 1024) return array('error'=>'El PDF supera 2 MB. Redúcelo o sube una foto de la guía.');
+        // Normalmente el navegador ya comprime la foto; si llega grande (navegador sin JavaScript activo), se reduce aquí.
+        if ($tipo !== 'application/pdf' && $f['size'] > 2 * 1024 * 1024) {
+            $nombre = bin2hex(random_bytes(16)).'.jpg';
+            if (!$this->reducir_foto_cargo($f['tmp_name'], $tipo, Almacen_cargos_model::carpeta().$nombre)) return array('error'=>'No se pudo procesar la foto. Intenta con otra foto o tómala de nuevo.');
+            return array('archivo'=>$nombre, 'tipo'=>'image/jpeg');
+        }
         $nombre = bin2hex(random_bytes(16)).'.'.Almacen_cargos_model::TIPOS[$tipo];
         if (!move_uploaded_file($f['tmp_name'], Almacen_cargos_model::carpeta().$nombre)) return array('error'=>'No se pudo guardar el archivo en el servidor.');
         return array('archivo'=>$nombre, 'tipo'=>$tipo);
+    }
+
+    // Reduce una foto a 1600 px por lado y JPEG; corrige la orientación de las fotos de celular.
+    private function reducir_foto_cargo($origen, $tipo, $destino)
+    {
+        $abrir = array('image/jpeg'=>'imagecreatefromjpeg', 'image/png'=>'imagecreatefrompng', 'image/webp'=>'imagecreatefromwebp');
+        if (!isset($abrir[$tipo]) || !function_exists($abrir[$tipo])) return false;
+        $img = @$abrir[$tipo]($origen); if (!$img) return false;
+        if ($tipo === 'image/jpeg' && function_exists('exif_read_data')) {
+            $exif = @exif_read_data($origen); $giro = array(3=>180, 6=>-90, 8=>90);
+            if (!empty($exif['Orientation']) && isset($giro[$exif['Orientation']])) { $girada = imagerotate($img, $giro[$exif['Orientation']], 0); if ($girada) { imagedestroy($img); $img = $girada; } }
+        }
+        $w = imagesx($img); $h = imagesy($img); $escala = min(1, 1600 / max($w, $h));
+        $lienzo = imagecreatetruecolor(max(1, (int) round($w * $escala)), max(1, (int) round($h * $escala)));
+        imagefill($lienzo, 0, 0, imagecolorallocate($lienzo, 255, 255, 255));
+        imagecopyresampled($lienzo, $img, 0, 0, 0, 0, imagesx($lienzo), imagesy($lienzo), $w, $h);
+        $ok = imagejpeg($lienzo, $destino, 82); imagedestroy($img); imagedestroy($lienzo);
+        return $ok;
     }
 
     public function subir_cargo()
@@ -775,6 +886,120 @@ class Almacen extends CI_Controller
         $ok = $this->Almacen_cargos_model->verificar((int) $id, (int) $this->session->userdata('id_usu'), $accion === 'verificar');
         $this->session->set_flashdata($ok ? 'almacen_ok' : 'almacen_error', $ok ? ($accion === 'verificar' ? 'Cargo verificado.' : 'Verificación retirada.') : 'El cargo no tiene archivo o ya estaba en ese estado.');
         redirect($this->ruta_cargos());
+    }
+
+    // ---------------- Maquinaria de almacén ----------------
+    private function fecha_valida($fecha)
+    {
+        $f = is_string($fecha) ? DateTime::createFromFormat('!Y-m-d', $fecha) : false;
+        return $f && $f->format('Y-m-d') === $fecha && $fecha <= date('Y-m-d') && $fecha >= '2000-01-01';
+    }
+
+    public function maquinaria()
+    {
+        $this->load->model('Almacen_maquinas_model');
+        $vista = $this->input->get('vista'); $vista = isset(Almacen_maquinas_model::VISTAS[$vista]) ? $vista : 'activas';
+        $this->pagina('maquinaria', array('maquinas'=>$this->Almacen_maquinas_model->listar($vista), 'conteos'=>$this->Almacen_maquinas_model->conteos(), 'vista'=>$vista));
+    }
+
+    public function maquina($id = 0) { $this->ficha_maquina($id); }
+    private function ficha_maquina($id, $errores = array(), $datos = null)
+    {
+        $this->load->model('Almacen_maquinas_model'); $this->load->model('Almacen_clientes_model');
+        $m = $id ? $this->Almacen_maquinas_model->obtener((int) $id) : null;
+        if ($id && !$m) { show_404(); return; }
+        $this->pagina('maquina', array('maquina'=>$m, 'datos'=>$datos ?: $m, 'errores'=>$errores, 'tipos'=>$this->Almacen_maquinas_model->tipos(),
+            'movimientos'=>$m ? $this->Almacen_maquinas_model->movimientos($m->id) : array(), 'clientes'=>$this->Almacen_clientes_model->listar('', '1')));
+    }
+
+    // Foto opcional: se valida por contenido y siempre se vuelve a generar como JPEG (máx. 1600 px).
+    private function recibir_foto_maquina()
+    {
+        $f = $_FILES['foto'] ?? null;
+        if (!$f || !is_array($f) || ($f['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) return array();
+        if (in_array($f['error'], array(UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE), true)) return array('error'=>'La foto supera 12 MB. Tómala de nuevo con menor resolución.');
+        if ($f['error'] !== UPLOAD_ERR_OK || !is_uploaded_file($f['tmp_name'])) return array('error'=>'No se pudo recibir la foto. Intenta de nuevo.');
+        $tipo = (new finfo(FILEINFO_MIME_TYPE))->file($f['tmp_name']);
+        if (!in_array($tipo, array('image/jpeg', 'image/png', 'image/webp'), true)) return array('error'=>'La foto debe ser JPG, PNG o WEBP.');
+        $carpeta = Almacen_maquinas_model::carpeta();
+        if (!is_dir($carpeta) && !@mkdir($carpeta, 0750, true)) return array('error'=>'No se pudo preparar la carpeta de fotos en el servidor.');
+        $nombre = bin2hex(random_bytes(16)).'.jpg';
+        if (!$this->reducir_foto_cargo($f['tmp_name'], $tipo, $carpeta.$nombre)) return array('error'=>'No se pudo procesar la foto. Intenta con otra.');
+        return array('foto'=>$nombre);
+    }
+
+    public function guardar_maquina()
+    {
+        $this->validar_post(); $this->load->model('Almacen_maquinas_model');
+        $id = $this->input->post('id');
+        if (!is_string($id) || !ctype_digit($id)) { show_error('Máquina inválida.', 400); return; }
+        $id = (int) $id; $actual = $id ? $this->Almacen_maquinas_model->obtener($id) : null;
+        if ($id && !$actual) { show_404(); return; }
+        $errores = array(); $data = array();
+        foreach (array('tipo'=>80, 'marca'=>80, 'modelo'=>80, 'serie'=>80, 'observaciones'=>500) as $campo=>$max) {
+            $v = $this->input->post($campo); $data[$campo] = is_string($v) ? trim(preg_replace('/\s+/u', ' ', $v)) : '';
+            if (mb_strlen($data[$campo]) > $max) $errores[] = 'El campo '.$campo.' es demasiado largo (máx. '.$max.').';
+        }
+        $data['tipo'] = mb_strtoupper($data['tipo'], 'UTF-8'); $data['marca'] = mb_strtoupper($data['marca'], 'UTF-8');
+        if ($data['tipo'] === '') $errores[] = 'Indica el tipo de máquina (p. ej. Aspiradora, Lustradora).';
+        if ($dup = $this->Almacen_maquinas_model->serie_duplicada($data['serie'], $id)) $errores[] = 'El N° de serie '.$data['serie'].' ya está registrado en '.$dup.'.';
+        $estado = $this->input->post('estado'); $data['estado'] = is_string($estado) && isset(Almacen_maquinas_model::ESTADOS[$estado]) ? $estado : 'operativa';
+        $fecha = $this->input->post('fecha_ingreso'); $data['fecha_ingreso'] = null;
+        if (is_string($fecha) && $fecha !== '') { if ($this->fecha_valida($fecha)) $data['fecha_ingreso'] = $fecha; else $errores[] = 'Revisa la fecha de ingreso (no puede ser futura).'; }
+        $valor = $this->input->post('valor'); $data['valor'] = null;
+        if (is_string($valor) && trim($valor) !== '') { $valor = str_replace(',', '.', trim($valor)); if ($this->decimal($valor, 2)) $data['valor'] = $valor; else $errores[] = 'El valor referencial debe ser un monto positivo, con hasta 2 decimales.'; }
+        $foto = $errores ? array() : $this->recibir_foto_maquina();
+        if (isset($foto['error'])) $errores[] = $foto['error']; elseif (isset($foto['foto'])) $data['foto'] = $foto['foto'];
+        if (!$errores) {
+            $r = $this->Almacen_maquinas_model->guardar($id, $data, (int) $this->session->userdata('id_usu'));
+            if (isset($r['id'])) {
+                if ($r['foto_anterior']) @unlink(Almacen_maquinas_model::carpeta().basename($r['foto_anterior']));
+                $m = $this->Almacen_maquinas_model->obtener($r['id']);
+                $this->session->set_flashdata('almacen_ok', ($id ? 'Máquina '.$m->codigo.' actualizada.' : 'Máquina registrada con el código '.$m->codigo.'.'));
+                redirect('almacen/maquina/'.$r['id']); return;
+            }
+            $errores[] = $r['error'];
+            if (isset($data['foto'])) @unlink(Almacen_maquinas_model::carpeta().$data['foto']);
+        }
+        $datos = (object) array_merge($actual ? (array) $actual : array(), $data, array('id'=>$id, 'valor'=>$this->input->post('valor'), 'fecha_ingreso'=>$this->input->post('fecha_ingreso'), 'foto'=>$actual ? $actual->foto : null));
+        $this->ficha_maquina($id, $errores, $datos);
+    }
+
+    public function alquilar_maquina()
+    {
+        $this->validar_post(); $this->load->model('Almacen_maquinas_model');
+        $id = $this->input->post('id'); $fecha = $this->input->post('fecha'); $sede = $this->input->post('sede'); $detalle = $this->input->post('detalle');
+        if (!is_string($id) || !ctype_digit($id)) { show_error('Máquina inválida.', 400); return; }
+        $sede = is_string($sede) ? trim(preg_replace('/\s+/u', ' ', $sede)) : ''; $detalle = is_string($detalle) ? trim($detalle) : '';
+        if ($sede === '' || mb_strlen($sede) > 150) $r = 'Indica el cliente o lugar donde va la máquina.';
+        elseif (!$this->fecha_valida($fecha)) $r = 'Indica la fecha de salida (no puede ser futura).';
+        elseif (mb_strlen($detalle) > 300) $r = 'La observación es demasiado larga (máx. 300).';
+        else $r = $this->Almacen_maquinas_model->alquilar((int) $id, $fecha, $this->Almacen_maquinas_model->cliente_por_nombre($sede), $sede, $detalle, (int) $this->session->userdata('id_usu'));
+        $this->session->set_flashdata($r === true ? 'almacen_ok' : 'almacen_error', $r === true ? 'Alquiler registrado: la máquina figura en '.$sede.'.' : $r);
+        redirect('almacen/maquina/'.(int) $id);
+    }
+
+    public function devolver_maquina()
+    {
+        $this->validar_post(); $this->load->model('Almacen_maquinas_model');
+        $id = $this->input->post('id'); $fecha = $this->input->post('fecha'); $estado = $this->input->post('estado'); $detalle = $this->input->post('detalle');
+        if (!is_string($id) || !ctype_digit($id)) { show_error('Máquina inválida.', 400); return; }
+        $detalle = is_string($detalle) ? trim($detalle) : '';
+        if (!is_string($estado) || !in_array($estado, array('operativa', 'mantenimiento', 'malograda'), true)) $r = 'Indica en qué estado vuelve la máquina.';
+        elseif (!$this->fecha_valida($fecha)) $r = 'Indica la fecha de devolución (no puede ser futura).';
+        elseif (mb_strlen($detalle) > 250) $r = 'La observación es demasiado larga (máx. 250).';
+        else $r = $this->Almacen_maquinas_model->devolver((int) $id, $fecha, $estado, $detalle, (int) $this->session->userdata('id_usu'));
+        $this->session->set_flashdata($r === true ? 'almacen_ok' : 'almacen_error', $r === true ? 'Devolución registrada: la máquina volvió al almacén.' : $r);
+        redirect('almacen/maquina/'.(int) $id);
+    }
+
+    public function maquina_foto($id = 0)
+    {
+        $this->load->model('Almacen_maquinas_model');
+        $m = $this->Almacen_maquinas_model->obtener((int) $id);
+        $ruta = $m && $m->foto ? Almacen_maquinas_model::carpeta().basename($m->foto) : null;
+        if (!$ruta || !is_file($ruta)) { show_404(); return; }
+        $this->output->set_content_type('image/jpeg')->set_header('Cache-Control: private, max-age=86400')->set_header('X-Content-Type-Options: nosniff')->set_output(file_get_contents($ruta));
     }
 
     // ---------------- Pendientes de almacén ----------------

@@ -1,5 +1,13 @@
 (function () {
     'use strict';
+    // Las ventanas (modales) van directo en <body>, al mismo nivel que su fondo oscuro; dentro del contenido de la página
+    // algunos navegadores las dibujan debajo del fondo y solo se ve la pantalla opaca. Las que están dentro de un formulario se dejan.
+    function modalesAlBody() {
+        Array.prototype.forEach.call(document.querySelectorAll('.modal'), function (m) {
+            if (m.parentNode !== document.body && !m.closest('form')) document.body.appendChild(m);
+        });
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', modalesAlBody); else modalesAlBody();
     var formatoCantidad = /^[0-9]{1,9}(?:[.,][0-9]{1,3})?$/;
     function dinero(n) { return n.toLocaleString('es-PE', {minimumFractionDigits: 2, maximumFractionDigits: 2}); }
     function cantidad(valor) { return formatoCantidad.test(valor) ? Number(valor.replace(',', '.')) : 0; }
@@ -490,6 +498,19 @@
             });
         }
         vistaClientes.addEventListener('change', mostrarVista); mostrarVista();
+        // "Ver sin IGV": columnas de precio real en pantalla y también en la impresión.
+        var tablaCompra = formulario.querySelector('.compra-tabla'), verSinIgv = document.getElementById('ver-sin-igv-compra');
+        var factorIgv = 1 + (tablaCompra ? Number(tablaCompra.dataset.igv) || 0.18 : 0.18);
+        function mostrarSinIgv() {
+            if (!tablaCompra || !verSinIgv) return;
+            tablaCompra.classList.toggle('mostrar-sin-igv', verSinIgv.checked);
+            document.querySelectorAll('.almacen-cabecera a[href*="imprimir_compra"]').forEach(function(enlace) {
+                var url = new URL(enlace.href);
+                if (verSinIgv.checked) url.searchParams.set('sin_igv', '1'); else url.searchParams.delete('sin_igv');
+                enlace.href = url.href;
+            });
+        }
+        if (verSinIgv) verSinIgv.addEventListener('change', mostrarSinIgv); mostrarSinIgv();
         // Reveal editable quantities before the browser focuses an invalid field.
         formulario.addEventListener('invalid', function(e) {
             if(e.target.closest('#compra-consolidado') && vistaClientes.checked) {
@@ -502,8 +523,15 @@
                 var precio = f.querySelector('.precio-compra'), c = Number(f.querySelector('.cantidad-compra').value) || 0, importe = Math.round(c * Number(precio ? precio.value : f.dataset.precio) * 100);
                 total += importe; if (c > 0) productos++;
                 f.querySelector('.importe-compra').textContent = dinero(importe / 100);
+                // Precio real = precio con IGV / (1 + IGV).
+                var sinPrecio = f.querySelector('.precio-sin-igv'), sinImporte = f.querySelector('.importe-sin-igv');
+                if (sinPrecio) sinPrecio.textContent = dinero(Math.round(Number(precio ? precio.value : f.dataset.precio) / factorIgv * 100) / 100);
+                if (sinImporte) sinImporte.textContent = dinero(Math.round(importe / factorIgv) / 100);
             });
             document.getElementById('total-compra').textContent = dinero(total / 100);
+            var subtotal = Math.round(total / factorIgv), campoSin = document.getElementById('total-sin-igv'), campoIgv = document.getElementById('total-igv');
+            if (campoSin) campoSin.textContent = dinero(subtotal / 100);
+            if (campoIgv) campoIgv.textContent = dinero((total - subtotal) / 100);
         }
         formulario.querySelectorAll('.cantidad-compra, .precio-compra').forEach(function (e) { e.addEventListener('input', actualizar); }); actualizar();
         formulario.addEventListener('submit', function (e) {
@@ -691,7 +719,7 @@
             if(!elemento) {
                 var acciones=document.querySelector('[data-despacho-acciones]'),estado=document.querySelector('[data-despacho-estado]');
                 if(acciones) acciones.innerHTML=data.acciones;
-                if(estado) estado.innerHTML='<span class="badge badge-info">Despachada</span>';
+                if(estado) estado.innerHTML=data.estado_html || '';
                 return;
             }
             var tabla=window.jQuery(elemento).DataTable();
@@ -839,6 +867,13 @@
             img.src = url;
         });
     }
+    // Si la ventana de subir cargo quedó tapada en ese navegador, se cierra y se usa el formulario en la página (?subir=ID).
+    if (window.jQuery) window.jQuery(document).on('shown.bs.modal', '#modal-subir-cargo', function (e) {
+        var modal = this, enlace = e.relatedTarget, caja = modal.querySelector('.modal-content').getBoundingClientRect();
+        var encima = document.elementFromPoint(caja.left + caja.width / 2, caja.top + Math.min(20, caja.height / 2));
+        if (caja.width && encima && modal.querySelector('.modal-content').contains(encima)) return;
+        if (enlace && enlace.href) { window.jQuery(modal).modal('hide'); window.location.href = enlace.href + '#subir-directo'; }
+    });
     if (window.jQuery) window.jQuery(document).on('show.bs.modal', '#modal-subir-cargo', function (e) {
         var boton = e.relatedTarget, f = this.querySelector('form');
         if (!boton) return;

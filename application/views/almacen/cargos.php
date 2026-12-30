@@ -3,6 +3,17 @@ $volver = 'almacen/cargos?vista='.$vista.($periodo!==''?'&periodo='.$periodo:'')
 <div class="content"><div class="container-fluid">
 <?php $this->load->view('almacen/cabecera', array('cabecera_titulo'=>'Cargos de guías', 'cabecera_acciones'=>array())); ?>
 <?php foreach(array('almacen_ok'=>'success','almacen_error'=>'danger') as $key=>$class): if($m=$this->session->flashdata($key)): ?><div class="alert alert-<?= $class ?>" role="status"><?= html_escape($m) ?></div><?php endif; endforeach; ?>
+<?php if($subir): ?>
+<div class="card-box cargo-subir-directo" id="subir-directo">
+    <?= form_open_multipart('almacen/subir_cargo',array('data-cargo-form'=>'1')) ?><input type="hidden" name="token" value="<?= html_escape($token) ?>"><input type="hidden" name="id" value="<?= (int)$subir->id ?>"><input type="hidden" name="volver" value="<?= html_escape($volver) ?>">
+    <h5 class="mt-0"><?= $subir->archivo?'Reemplazar':'Subir' ?> cargo · <?= html_escape($subir->numero_guia.' · '.$subir->sede) ?></h5>
+    <label for="directo-archivo">Foto o PDF de la guía firmada y sellada</label>
+    <input type="file" id="directo-archivo" name="archivo" class="form-control-file" accept="image/*,application/pdf" required>
+    <img data-cargo-vista class="cargo-vista mt-2" alt="Vista previa del cargo" hidden>
+    <div class="mt-3"><a class="btn btn-light" href="<?= site_url($volver) ?>">Cancelar</a> <button type="submit" class="btn btn-primary">Subir cargo</button></div>
+    <?= form_close() ?>
+</div>
+<?php endif; ?>
 <div class="card-box">
     <div class="pendientes-barra">
         <nav class="pendientes-vistas" aria-label="Estado del cargo">
@@ -30,7 +41,7 @@ $volver = 'almacen/cargos?vista='.$vista.($periodo!==''?'&periodo='.$periodo:'')
         <td class="small"><?php if($k->archivo): ?><?= html_escape(trim($k->subido_por_nombre)) ?> · <?= html_escape(date('d/m/Y',strtotime($k->subido_en))) ?><?php if($k->verificado_en): ?><br>✓ <?= html_escape(trim($k->verificado_por_nombre)) ?> · <?= html_escape(date('d/m/Y',strtotime($k->verificado_en))) ?><?php endif; ?><?php endif; ?><?php if($k->observaciones!==''): ?><div class="text-muted"><?= html_escape($k->observaciones) ?></div><?php endif; ?></td>
         <td class="almacen-celda-acciones"><div class="almacen-acciones-iconos">
             <?php if($k->archivo): ?><a class="btn btn-light" href="<?= site_url('almacen/cargo_archivo/'.$k->id) ?>" target="_blank" rel="noopener" data-almacen-tooltip title="Ver cargo" aria-label="Ver cargo de la guía <?= html_escape($k->numero_guia) ?>"><i class="mdi <?= $k->archivo_tipo==='application/pdf'?'mdi-file-document':'mdi-file-image' ?>" aria-hidden="true"></i></a><?php endif; ?>
-            <?php if(!$k->verificado_en): ?><button type="button" class="btn btn-light" data-toggle="modal" data-target="#modal-subir-cargo" data-cargo-id="<?= (int)$k->id ?>" data-cargo-guia="<?= html_escape($k->numero_guia.' · '.$k->sede) ?>" data-almacen-tooltip title="<?= $k->archivo?'Reemplazar cargo':'Subir cargo' ?>" aria-label="<?= $k->archivo?'Reemplazar':'Subir' ?> cargo de la guía <?= html_escape($k->numero_guia) ?>"><i class="mdi <?= $k->archivo?'mdi-camera':'mdi-upload' ?>" aria-hidden="true"></i></button><?php endif; ?>
+            <?php if(!$k->verificado_en): ?><a class="btn btn-light" href="<?= site_url($volver).'&subir='.(int)$k->id ?>" data-toggle="modal" data-target="#modal-subir-cargo" data-cargo-id="<?= (int)$k->id ?>" data-cargo-guia="<?= html_escape($k->numero_guia.' · '.$k->sede) ?>" data-almacen-tooltip title="<?= $k->archivo?'Reemplazar cargo':'Subir cargo' ?>" aria-label="<?= $k->archivo?'Reemplazar':'Subir' ?> cargo de la guía <?= html_escape($k->numero_guia) ?>"><i class="mdi <?= $k->archivo?'mdi-camera':'mdi-upload' ?>" aria-hidden="true"></i></a><?php endif; ?>
             <?php if($k->archivo && !$k->verificado_en && $puede_verificar): ?><?= form_open('almacen/verificar_cargo',array('class'=>'d-inline')) ?><input type="hidden" name="token" value="<?= html_escape($token) ?>"><input type="hidden" name="id" value="<?= (int)$k->id ?>"><input type="hidden" name="accion" value="verificar"><input type="hidden" name="volver" value="<?= html_escape($volver) ?>"><button class="btn btn-light text-success" data-almacen-tooltip title="Marcar verificado" aria-label="Marcar verificado"><i class="mdi mdi-check" aria-hidden="true"></i></button><?= form_close() ?><?php endif; ?>
             <?php if($k->verificado_en && $puede_desverificar): ?><?= form_open('almacen/verificar_cargo',array('class'=>'d-inline')) ?><input type="hidden" name="token" value="<?= html_escape($token) ?>"><input type="hidden" name="id" value="<?= (int)$k->id ?>"><input type="hidden" name="accion" value="desverificar"><input type="hidden" name="volver" value="<?= html_escape($volver) ?>"><button class="btn btn-light" data-almacen-tooltip title="Quitar verificación" aria-label="Quitar verificación"><i class="mdi mdi-undo-variant" aria-hidden="true"></i></button><?= form_close() ?><?php endif; ?>
         </div></td>

@@ -43,3 +43,13 @@
 .inicio-acceso:hover, .inicio-acceso:focus { color: #225d97; text-decoration: none; border-color: #b9c6d4; }
 .inicio-acceso .mdi { font-size: 20px; color: #225d97; }
 @media (max-width: 575px) { .inicio-saludo img { display: none; } .inicio-saludo h2 { font-size: 20px; } }
+
+/* Bootstrap 4.1.1 quita las transiciones cuando Windows tiene las animaciones desactivadas, pero su JavaScript sigue
+   esperando a que terminen: las ventanas (modales) se quedan sin abrir y solo se ve el fondo opaco. Una transición
+   mínima, imperceptible, hace que terminen al instante. */
+@media screen and (prefers-reduced-motion: reduce) {
+    .fade { transition: opacity .01s linear; }
+    .modal.fade .modal-dialog { transition: transform .01s linear; }
+    .collapsing { transition: height .01s linear; }
+    .carousel-item { transition: transform .01s linear; }
+}

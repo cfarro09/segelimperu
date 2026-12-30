@@ -6,6 +6,13 @@ class Almacen_clientes_model extends CI_Model
     const MODALIDADES = array('DIARIO' => 'Diario', 'PART TIME' => 'Part time', 'INTERDIARIO' => 'Interdiario');
     const DIAS = array('lun' => 'Lunes', 'mar' => 'Martes', 'mie' => 'Miércoles', 'jue' => 'Jueves', 'vie' => 'Viernes', 'sab' => 'Sábado', 'dom' => 'Domingo');
     const DIAS_CORTOS = array('lun' => 'Lun', 'mar' => 'Mar', 'mie' => 'Mié', 'jue' => 'Jue', 'vie' => 'Vie', 'sab' => 'Sáb', 'dom' => 'Dom');
+    // Cliente interno para pedir uniformes y EPP: su asignación mensual solo muestra productos de esa categoría.
+    const CLIENTE_UNIFORMES = 'UNIFORMES ALMACEN';
+
+    public static function solo_uniformes($cliente)
+    {
+        return $cliente && mb_strtoupper(trim($cliente->nombre), 'UTF-8') === self::CLIENTE_UNIFORMES;
+    }
     public function __construct() { parent::__construct(); $this->load->database(); }
     private function base()
     {

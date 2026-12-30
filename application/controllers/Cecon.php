@@ -8,7 +8,8 @@ class Cecon extends CI_Controller
     {
         parent::__construct();
         if (!$this->session->userdata('id_usu')) { redirect('login'); exit; }
-        if (!in_array($this->session->userdata('tipo_usu'), array('SA', 'AD'), true)) {
+        require_once APPPATH.'libraries/Almacen_acceso.php';
+        if (!Almacen_acceso::puede_operaciones($this->session->userdata('tipo_usu'), $this->session->userdata('id_usu'))) {
             show_error('Tu rol no tiene permiso para este módulo.', 403); exit;
         }
         $this->load->library('layout');

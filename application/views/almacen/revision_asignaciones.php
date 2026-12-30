@@ -25,7 +25,7 @@
                 <div><label for="estado">Estado</label><select name="estado" id="estado" class="form-control"><?php foreach(array('revision'=>'Todos los enviados','publicado'=>'Pendientes de revisión','aprobado'=>'Aprobados','rechazado'=>'Necesitan corrección') as $v=>$label): ?><option value="<?= $v ?>" <?= $estado===$v?'selected':'' ?>><?= $label ?></option><?php endforeach; ?></select></div>
                 <noscript><button class="btn btn-secondary">Aplicar</button></noscript>
             </form>
-            <div class="table-responsive"><table data-almacen-tabla class="table table-striped"><thead><tr><th>Mes</th><th>Cliente</th><th>Presupuesto máximo S/</th><th>Total S/</th><th>Exceso S/</th><th>Saldo acumulado S/</th><th>Estado</th><th>Acción</th></tr></thead><tbody>
+            <div class="table-responsive"><table data-almacen-tabla class="table table-striped"><thead><tr><th>Fecha</th><th>Cliente</th><th>Presupuesto máximo S/</th><th>Total S/</th><th>Exceso S/</th><th>Saldo acumulado S/</th><th>Estado</th><th>Acción</th></tr></thead><tbody>
             <?php foreach($asignaciones as $a) $this->load->view('almacen/revision_asignacion_fila',array('a'=>$a)); ?>
             </tbody></table></div>
         </div>
