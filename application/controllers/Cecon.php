@@ -1,7 +1,7 @@
 <?php
 defined('BASEPATH') OR exit('No direct script access allowed');
 
-// CECON: tareas registradas por los supervisores y su descargo. La única acción que escribe es aprobar un descargo.
+// CECON: tareas registradas por los supervisores y su descargo. Solo escriben aprobar un descargo y marcar que un cliente no aplica un día.
 class Cecon extends CI_Controller
 {
     public function __construct()
@@ -65,11 +65,38 @@ class Cecon extends CI_Controller
         $clientes = $this->Cecon_asistencia_model->clientes($fecha);
         $supervisores = Cecon_asistencia_model::supervisores($clientes);
         $resumen = Cecon_asistencia_model::resumen($clientes, $supervisores);
-        $conteos = array('sin' => $resumen['sin'], 'con' => $resumen['con'], 'todos' => $resumen['total'], 'supervisores' => count($supervisores));
-        if ($vista === 'sin') $clientes = array_values(array_filter($clientes, function ($c) { return !$c->registrada; }));
+        $conteos = array('sin' => $resumen['sin'], 'con' => $resumen['con'], 'no_aplica' => $resumen['no_aplica'], 'todos' => $resumen['total'], 'supervisores' => count($supervisores));
+        if ($vista === 'sin') $clientes = array_values(array_filter($clientes, function ($c) { return !$c->registrada && !$c->no_aplica; }));
+        elseif ($vista === 'no_aplica') $clientes = array_values(array_filter($clientes, function ($c) { return $c->no_aplica; }));
         elseif ($vista === 'con') $clientes = array_values(array_filter($clientes, function ($c) { return $c->registrada; }));
         $this->layout->view('cecon/asistencia', array('menu_tables' => $this->General_model->get_tables_active(), 'fecha' => $fecha, 'hoy' => $hoy,
-            'vista' => $vista, 'clientes' => $clientes, 'supervisores' => $supervisores, 'resumen' => $resumen, 'conteos' => $conteos));
+            'vista' => $vista, 'clientes' => $clientes, 'supervisores' => $supervisores, 'resumen' => $resumen, 'conteos' => $conteos,
+            'puede_marcar' => $this->puede_marcar(), 'token' => $this->session->userdata('cecon_token')));
+    }
+
+    private function puede_marcar() { return in_array($this->session->userdata('tipo_usu'), array('SA', 'AD'), true) && $this->Cecon_asistencia_model->permite_no_aplica(); }
+
+    // Marca (accion=marcar) o desmarca (accion=quitar) clientes que no aplican un día. Solo administradores. Responde JSON.
+    public function asistencia_no_aplica()
+    {
+        $this->load->model('Cecon_asistencia_model');
+        $json = function ($datos, $codigo = 200) {
+            $this->output->set_status_header($codigo)->set_content_type('application/json', 'utf-8')
+                ->set_header('Cache-Control: no-store')->set_output(json_encode($datos, JSON_UNESCAPED_UNICODE));
+        };
+        if ($this->input->method() !== 'post') { $json(array('error' => 'Método no permitido.'), 405); return; }
+        $token = $this->input->post('token');
+        if (!is_string($token) || !hash_equals((string) $this->session->userdata('cecon_token'), $token)) { $json(array('error' => 'La sesión venció. Actualice la página.'), 403); return; }
+        if (!$this->puede_marcar()) { $json(array('error' => 'Solo un administrador puede marcar clientes que no aplican.'), 403); return; }
+        $fecha = Cecon_asistencia_model::fecha_valida($this->input->post('fecha'));
+        $ids = $this->input->post('ids'); $accion = $this->input->post('accion'); $motivo = $this->input->post('motivo');
+        $motivo = is_string($motivo) ? trim($motivo) : '';
+        $validos = is_array($ids) && $ids && count($ids) <= 1000 && !array_filter($ids, function ($id) { return !is_string($id) || !ctype_digit($id) || (int) $id === 0; });
+        if ($fecha === null || $fecha > Cecon_asistencia_model::hoy() || !$validos || !in_array($accion, array('marcar', 'quitar'), true)) { $json(array('error' => 'Solicitud inválida.'), 400); return; }
+        if (mb_strlen($motivo) > 100) { $json(array('error' => 'El motivo admite hasta 100 caracteres.'), 400); return; }
+        $ids = array_values(array_unique(array_map('intval', $ids)));
+        $ok = $accion === 'marcar' ? $this->Cecon_asistencia_model->marcar_no_aplica($ids, $fecha, $motivo, $this->session->userdata('id_usu')) : $this->Cecon_asistencia_model->quitar_no_aplica($ids, $fecha);
+        if ($ok) $json(array('ok' => true)); else $json(array('error' => 'No se pudo guardar el cambio.'), 500);
     }
 
     // Operarios que registró el supervisor para un cliente y día (JSON, solo administradores, sin caché).
