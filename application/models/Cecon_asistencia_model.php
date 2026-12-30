@@ -2,11 +2,13 @@
 defined('BASEPATH') OR exit('No direct script access allowed');
 
 // CECON · Monitor de asistencia: qué clientes y supervisores ya registraron la asistencia de un día y, sobre todo, cuáles no.
-// Solo lectura sobre app_attendances (la escribe el API). Cuenta operarios; no lee ni muestra sus nombres.
+// Solo lectura sobre app_attendances (la escribe el API). Los nombres y observaciones de los operarios solo se leen en el detalle y en el reporte.
 // Lo único que escribe es la marca «no aplica» de un cliente en un día (cecon_asistencia_no_aplica).
 class Cecon_asistencia_model extends CI_Model
 {
     const VISTAS = array('sin' => 'Sin asistencia', 'con' => 'Con asistencia', 'no_aplica' => 'No aplica', 'todos' => 'Todos los clientes', 'supervisores' => 'Por supervisor');
+
+    const REPORTE_DIAS = 31; // Máximo de días por reporte.
 
     // Días de almacen_cliente_horarios.dias en el orden de DateTime::format('w') (0 = domingo).
     const DIAS = array('dom', 'lun', 'mar', 'mie', 'jue', 'vie', 'sab');
@@ -119,18 +121,48 @@ class Cecon_asistencia_model extends CI_Model
         $c = $this->db->query("SELECT c.id, c.codigo, c.nombre, TRIM(CONCAT(COALESCE(u.nombre_usu,''), ' ', COALESCE(u.apellido_pat,''))) AS supervisor
                                  FROM almacen_clientes c LEFT JOIN Usuarios u ON u.id_usu = c.supervisor_id WHERE c.id = ?", array((int) $cliente_id))->row();
         if (!$c) return null;
-        $filas = $this->db->query("SELECT submission_id, position, operator_first_name, operator_last_name, attended_at, status
+        $filas = $this->db->query("SELECT operator_first_name, operator_last_name, observation, attended_at, status
                                      FROM app_attendances WHERE client_id = ? AND attendance_date = ?
                                     ORDER BY attended_at, submission_id, position, id", array((int) $cliente_id, $fecha))->result();
-        $envios = array(); $anulados = 0; $operarios = 0;
+        $operarios = array(); $anulados = 0;
         foreach ($filas as $f) {
             if ($f->status !== 'REGISTERED') { $anulados++; continue; }
-            $operarios++;
-            if (!isset($envios[$f->submission_id])) $envios[$f->submission_id] = array('hora' => Cecon_model::hora($f->attended_at), 'operarios' => array());
-            $envios[$f->submission_id]['operarios'][] = trim($f->operator_first_name . ' ' . $f->operator_last_name);
+            $operarios[] = array('nombre' => trim($f->operator_first_name . ' ' . $f->operator_last_name), 'hora' => Cecon_model::hora($f->attended_at), 'observacion' => trim((string) $f->observation));
         }
         return array('codigo' => $c->codigo, 'cliente' => $c->nombre, 'supervisor' => trim((string) $c->supervisor), 'fecha' => $fecha,
-            'operarios' => $operarios, 'anulados' => $anulados, 'envios' => array_values($envios));
+            'operarios' => $operarios, 'anulados' => $anulados);
+    }
+
+    // Una fila por operario registrado entre dos fechas. $supervisor: null = todos, 0 = clientes sin supervisor.
+    public function reporte_operarios($desde, $hasta, $supervisor)
+    {
+        $filtro = $supervisor === null ? '' : ($supervisor === 0 ? ' AND c.supervisor_id IS NULL' : ' AND c.supervisor_id = ' . (int) $supervisor);
+        $filas = $this->db->query("SELECT a.attendance_date AS fecha, c.codigo, c.nombre AS cliente, TRIM(CONCAT(COALESCE(u.nombre_usu,''), ' ', COALESCE(u.apellido_pat,''))) AS supervisor,
+                                          TRIM(CONCAT(a.operator_first_name, ' ', COALESCE(a.operator_last_name,''))) AS operario, a.attended_at, TRIM(COALESCE(a.observation,'')) AS observacion, r.fullname AS registrado_por
+                                     FROM app_attendances a
+                                     LEFT JOIN almacen_clientes c ON c.id = a.client_id
+                                     LEFT JOIN Usuarios u ON u.id_usu = c.supervisor_id
+                                     LEFT JOIN app_users r ON r.id = a.supervisor_id
+                                    WHERE a.attendance_date BETWEEN ? AND ? AND a.status = 'REGISTERED'" . $filtro . "
+                                    ORDER BY a.attendance_date, c.nombre, c.id, a.attended_at, a.id", array($desde, $hasta));
+        if (!$filas) throw new RuntimeException('No se pudo leer la asistencia.');
+        return $filas->result();
+    }
+
+    // Una fila por cliente activo y día, con el mismo estado que muestra el monitor.
+    public function reporte_clientes($desde, $hasta, $supervisor)
+    {
+        $filas = array();
+        for ($d = new DateTime($desde), $fin = new DateTime($hasta); $d <= $fin; $d->modify('+1 day')) {
+            $fecha = $d->format('Y-m-d'); $dia = array();
+            foreach ($this->clientes($fecha) as $c) {
+                if ($supervisor !== null && (int) $c->supervisor_id !== $supervisor) continue;
+                $c->fecha = $fecha; $dia[] = $c;
+            }
+            usort($dia, function ($a, $b) { return array($a->nombre, (int) $a->id) <=> array($b->nombre, (int) $b->id); });
+            $filas = array_merge($filas, $dia);
+        }
+        return $filas;
     }
 
     // Resumen por supervisor a partir de la lista de clientes (los clientes sin supervisor van en su propio grupo).
