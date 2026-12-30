@@ -1,16 +1,43 @@
 <?php
 defined('BASEPATH') OR exit('No direct script access allowed');
+require_once APPPATH.'models/Almacen_model.php'; // orden de productos con tallas
 class Almacen_asignaciones_model extends CI_Model
 {
     public function __construct() { parent::__construct(); $this->load->database(); }
     public function obtener($id) { return $this->db->get_where('almacen_asignaciones', array('id' => $id))->row(); }
-    public function por_cliente_periodo($cliente_id, $periodo) { return $this->db->get_where('almacen_asignaciones', array('cliente_id' => $cliente_id, 'periodo' => $periodo))->row(); }
-    public function detalles($id) { return $this->db->order_by("CASE categoria WHEN 'MATERIALES' THEN 0 WHEN 'IMPLEMENTOS' THEN 1 ELSE 2 END", 'ASC', false)->order_by('categoria')->order_by('descripcion')->order_by('producto_id')->get_where('almacen_asignacion_detalles', array('asignacion_id' => $id))->result(); }
+    // La más reciente del mes (un cliente puede tener asignaciones adicionales en el mismo mes).
+    public function por_cliente_periodo($cliente_id, $periodo) { return $this->db->order_by('id', 'DESC')->limit(1)->get_where('almacen_asignaciones', array('cliente_id' => $cliente_id, 'periodo' => $periodo))->row(); }
+    public function del_mes($cliente_id, $periodo) { return $this->db->order_by('id', 'ASC')->get_where('almacen_asignaciones', array('cliente_id' => $cliente_id, 'periodo' => $periodo))->result(); }
+    /**
+     * Las asignaciones del mes comparten un solo presupuesto. Para mostrar una asignación se calcula:
+     * numero (1 = principal, 2+ = adicional), ya_asignado (total de las anteriores del mes enviadas o aprobadas)
+     * y presupuesto = lo disponible del mes antes de esta (presupuesto_mes - ya_asignado). Así "Excede" y el saldo
+     * acumulado (saldo anterior + presupuesto - total) salen correctos sin contar el presupuesto dos veces.
+     * Solo para mostrar: no guardar el objeto preparado.
+     */
+    public function preparar_mes($a)
+    {
+        if (!$a || isset($a->presupuesto_mes)) return $a;
+        $mes = $this->del_mes($a->cliente_id, $a->periodo);
+        $a->numero = 1; $a->ya_asignado = 0.0; $a->asignaciones_mes = count($mes) + ($a->id ? 0 : 1);
+        foreach ($mes as $otra) {
+            if ($a->id && (int) $otra->id >= (int) $a->id) continue;
+            $a->numero++;
+            if (in_array($otra->estado, array('publicado', 'aprobado'), true)) $a->ya_asignado += (float) $otra->total;
+        }
+        $a->ya_asignado = round($a->ya_asignado, 2);
+        $a->presupuesto_mes = (float) $a->presupuesto;
+        $a->presupuesto = round($a->presupuesto_mes - $a->ya_asignado, 2);
+        return $a;
+    }
+    public function detalles($id) { return Almacen_model::ordenar_productos($this->db->order_by("CASE categoria WHEN 'MATERIALES' THEN 0 WHEN 'IMPLEMENTOS' THEN 1 ELSE 2 END", 'ASC', false)->order_by('categoria')->order_by('descripcion')->order_by('producto_id')->get_where('almacen_asignacion_detalles', array('asignacion_id' => $id))->result()); }
     public function saldo_anterior($cliente_id, $periodo)
     {
         $c = $this->db->get_where('almacen_clientes', array('id' => $cliente_id))->row();
         if (!$c) return 0;
-        $sum = $this->db->select('COALESCE(SUM(presupuesto - total), 0) AS saldo', false)->where('cliente_id', $cliente_id)->where('periodo <', $periodo)->where('estado','aprobado')->get('almacen_asignaciones')->row();
+        // El presupuesto cuenta una vez por mes aunque haya asignaciones adicionales; se descuentan todos los totales aprobados.
+        $sum = $this->db->query("SELECT COALESCE(SUM(presupuesto_mes - total_mes), 0) AS saldo FROM (SELECT periodo, MAX(presupuesto) AS presupuesto_mes, SUM(total) AS total_mes
+            FROM almacen_asignaciones WHERE cliente_id = ? AND periodo < ? AND estado = 'aprobado' GROUP BY periodo) m", array((int) $cliente_id, $periodo))->row();
         return round((float) $c->saldo_inicial + (float) $sum->saldo, 2);
     }
     private function filtro($cliente, $periodo, $estado = '', $supervisor_id = null)
@@ -28,7 +55,7 @@ class Almacen_asignaciones_model extends CI_Model
         if($limite !== null) $this->db->limit($limite, $offset);
         return $this->db->select('a.*, c.nombre, c.grupo')->join('almacen_clientes c', 'c.id = a.cliente_id')->order_by('a.periodo', 'DESC')->order_by('a.id', 'DESC')->get('almacen_asignaciones a')->result();
     }
-    public function guardar($id, $revision, $cliente_id, $periodo, $presupuesto, $cantidades, $observaciones, $usuario, $publicar = false)
+    public function guardar($id, $revision, $cliente_id, $periodo, $presupuesto, $cantidades, $observaciones, $usuario, $publicar = false, $base_mes = 0)
     {
         $this->db->trans_begin();
         // Serialize each client's saves, including inserts for a month not created yet.
@@ -41,8 +68,12 @@ class Almacen_asignaciones_model extends CI_Model
             if ($anterior->revision != $revision) { $this->db->trans_rollback(); return array('error' => 'Otra sesión modificó esta asignación. Vuelve a abrirla antes de guardar.'); }
             if (!in_array($anterior->estado,array('borrador','rechazado'),true)) { $this->db->trans_rollback(); return array('error'=>'La asignación publicada o aprobada no se puede modificar.'); }
             foreach ($this->detalles($id) as $d) $previos[$d->producto_id] = $d;
-        } elseif ($this->db->get_where('almacen_asignaciones', array('cliente_id' => $cliente_id, 'periodo' => $periodo))->num_rows()) {
-            $this->db->trans_rollback(); return array('error' => 'Este cliente ya tiene asignación en ese mes. Ábrela desde el listado para editarla.');
+        } else {
+            // Nueva asignación (principal o adicional): el formulario indica cuántas había en el mes al abrirse,
+            // para no duplicar por doble envío ni crear una adicional mientras otra sigue en borrador.
+            $mes = $this->del_mes($cliente_id, $periodo);
+            if (count($mes) !== (int) $base_mes) { $this->db->trans_rollback(); return array('error' => 'Mientras tanto se registró otra asignación de este cliente en el mes. Ábrela desde el listado.'); }
+            foreach ($mes as $otra) if ($otra->estado === 'borrador') { $this->db->trans_rollback(); return array('error' => 'Este cliente ya tiene una asignación en borrador este mes. Complétala o envíala antes de crear otra.'); }
         }
         $lineas = array(); $centimos = 0;
         foreach ($cantidades as $producto_id => $cantidad) {
@@ -60,7 +91,8 @@ class Almacen_asignaciones_model extends CI_Model
             $lineas[] = array('producto_id' => $producto_id, 'descripcion' => $base->descripcion, 'categoria' => $base->categoria, 'unidad' => $base->unidad, 'marca' => $base->marca, 'cantidad' => $cantidad, 'precio_valorado' => $base->precio_valorado, 'precio_real' => $base->precio_real === null ? $base->precio_valorado : $base->precio_real, 'total' => $importe / 100);
         }
         if ($publicar && !$lineas) { $this->db->trans_rollback(); return array('error'=>'Agrega al menos un producto con cantidad mayor a cero antes de publicar.'); }
-        $presupuesto = $anterior ? $anterior->presupuesto : $cliente->presupuesto;
+        // Las adicionales guardan el mismo presupuesto mensual que la principal (se comparte, no se suma).
+        $presupuesto = $anterior ? $anterior->presupuesto : (!empty($mes) ? $mes[0]->presupuesto : $cliente->presupuesto);
         $estado = $publicar ? 'publicado' : 'borrador';
         $data = array('cliente_id' => $cliente_id, 'periodo' => $periodo, 'presupuesto' => $presupuesto, 'total' => $centimos / 100, 'observaciones' => $observaciones, 'usuario_id' => $usuario, 'revision' => $anterior ? $anterior->revision + 1 : 1, 'estado'=>$estado);
         if ($publicar) $data = array_merge($data,array('publicado_por'=>$usuario,'publicado_en'=>date('Y-m-d H:i:s'),'revisado_por'=>null,'revisado_en'=>null,'comentario_revision'=>''));
@@ -81,7 +113,7 @@ class Almacen_asignaciones_model extends CI_Model
         if (!in_array($a->estado, array('publicado', 'aprobado'), true)) return 'Solo se ajustan asignaciones pendientes de revisión o aprobadas.';
         $cliente = $this->db->get_where('almacen_clientes', array('id'=>$a->cliente_id))->row();
         if (!$cliente || !$cliente->activo) return 'El cliente está inactivo.';
-        if ($this->db->get_where('almacen_despachos', array('asignacion_id'=>$a->id))->num_rows()) return 'La asignación ya fue despachada.';
+        if ($this->db->get_where('almacen_despachos', array('asignacion_id'=>$a->id))->num_rows()) return 'La asignación ya tiene entregas (despacho o adelanto).';
         $recibida = $this->db->select('c.id')->join('almacen_compras c', 'c.id=l.compra_id')
             ->where('l.asignacion_id', $a->id)->where_in('c.estado', array('aprobada', 'recibida'))->get('almacen_compra_asignaciones l')->row();
         return $recibida ? 'La asignación forma parte de una orden de compra aprobada o recibida.' : '';
@@ -186,6 +218,45 @@ class Almacen_asignaciones_model extends CI_Model
             if ($ok) $ok = $this->db->insert('almacen_asignacion_eventos', array('asignacion_id' => $id, 'estado_anterior' => 'aprobado', 'estado_nuevo' => 'rechazado', 'usuario_id' => $usuario, 'comentario' => $comentario));
             if (!$ok || !$this->db->trans_status()) { $this->db->trans_rollback(); return 'No se pudo anular la asignación.'; }
             $this->db->trans_commit(); return true;
+        } finally { $this->db->query('SELECT RELEASE_LOCK(?)', array($nombre)); }
+    }
+    /**
+     * Motivo por el que no se puede eliminar una asignación adicional ('' = se puede). Solo adicionales (la principal
+     * del mes no), sin entregas y fuera de órdenes de compra aprobadas o recibidas. El supervisor, solo en borrador o devuelta.
+     */
+    public function restriccion_eliminar($a, $solo_editables = false)
+    {
+        if (!$a) return 'La asignación no existe.';
+        $anteriores = $this->db->where('cliente_id', $a->cliente_id)->where('periodo', $a->periodo)->where('id <', $a->id)->count_all_results('almacen_asignaciones');
+        if (!$anteriores) return 'Solo se eliminan asignaciones adicionales; la principal del mes se mantiene.';
+        if ($solo_editables && !in_array($a->estado, array('borrador', 'rechazado'), true)) return 'Solo puedes eliminar una adicional en borrador o devuelta; si ya fue enviada, pide a almacén que la elimine.';
+        if ($this->db->get_where('almacen_despachos', array('asignacion_id' => $a->id))->num_rows()) return 'La adicional ya tiene entregas (despacho o adelanto): el material salió del almacén.';
+        $orden = $this->db->select('o.*')->join('almacen_compras o', 'o.id = l.compra_id')->where('l.asignacion_id', $a->id)->get('almacen_compra_asignaciones l')->row();
+        if ($orden && $orden->estado !== 'borrador') return 'Está en la orden de compra '.Almacen_compras_model::codigo($orden).' ('.$orden->estado.').';
+        return '';
+    }
+    // Elimina una asignación adicional y deja constancia en el historial de la principal del mes.
+    public function eliminar_adicional($id, $usuario, $solo_editables = false)
+    {
+        $referencia = $this->obtener($id);
+        if (!$referencia) return 'La asignación no existe.';
+        $nombre = 'almacen-compra-'.$referencia->periodo;
+        $q = $this->db->query('SELECT GET_LOCK(?, 5) AS tomado', array($nombre));
+        if (!$q || !$q->row()->tomado) return 'Hay otra operación de almacén en este mes. Intenta nuevamente.';
+        try {
+            $this->db->trans_begin();
+            $a = $this->db->query('SELECT * FROM almacen_asignaciones WHERE id = ? FOR UPDATE', array($id))->row();
+            $motivo = $this->restriccion_eliminar($a, $solo_editables);
+            if ($motivo !== '') { $this->db->trans_rollback(); return $motivo; }
+            $principal = $this->db->order_by('id')->limit(1)->get_where('almacen_asignaciones', array('cliente_id' => $a->cliente_id, 'periodo' => $a->periodo))->row();
+            $ok = $this->db->where('asignacion_id', $id)->delete('almacen_compra_asignaciones')
+                && $this->db->where('asignacion_id', $id)->delete('almacen_asignacion_detalles')
+                && $this->db->where('asignacion_id', $id)->delete('almacen_asignacion_eventos')
+                && $this->db->where('id', $id)->delete('almacen_asignaciones');
+            if ($ok) $ok = $this->db->insert('almacen_asignacion_eventos', array('asignacion_id' => $principal->id, 'estado_anterior' => $principal->estado, 'estado_nuevo' => $principal->estado, 'usuario_id' => $usuario,
+                'comentario' => 'Adicional eliminada: asignación #'.$a->id.' ('.$a->estado.', S/ '.number_format($a->total, 2).').'));
+            if (!$ok || !$this->db->trans_status()) { $this->db->trans_rollback(); return 'No se pudo eliminar la asignación adicional.'; }
+            $this->db->trans_commit(); return array('principal' => (int) $principal->id);
         } finally { $this->db->query('SELECT RELEASE_LOCK(?)', array($nombre)); }
     }
     public function eventos($id) { return $this->db->order_by('id','DESC')->get_where('almacen_asignacion_eventos',array('asignacion_id'=>$id))->result(); }

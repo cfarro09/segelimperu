@@ -6,6 +6,8 @@ $editable = $puede_editar_asignacion && $asignacion && $cliente && $cliente->act
 $estados = array('sin_registrar'=>'Sin registrar','borrador'=>'Borrador','publicado'=>'Pendiente de revisión','aprobado'=>'Aprobada','rechazado'=>'Necesita corrección');
 $meses = array(1=>'Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre');
 $mes = $meses[(int)date('n')].' de '.date('Y');
+$mes_asignaciones = $mes_asignaciones ?? array(); $puede_adicional = $puede_adicional ?? false;
+$adicional = $asignacion && ($asignacion->numero ?? 1) > 1;
 ?>
 <div class="content <?= $editable?'asignacion-editable':'' ?>"><div class="container-fluid">
     <?php
@@ -14,9 +16,10 @@ $mes = $meses[(int)date('n')].' de '.date('Y');
         $acciones_cabecera[]=array('texto'=>'Imprimir','icono'=>'mdi-printer','url'=>site_url('almacen/imprimir_asignacion/'.$asignacion->id),'documento'=>true,'nueva_pestana'=>true);
         $acciones_cabecera[]=array('texto'=>'Excel','icono'=>'mdi-file-excel','url'=>site_url('almacen/exportar_asignacion/'.$asignacion->id),'documento'=>true,'aria'=>'Exportar asignación a Excel');
     }
-    $this->load->view('almacen/cabecera', array('cabecera_titulo'=>'Asignación mensual · '.$mes, 'cabecera_acciones'=>$acciones_cabecera, 'cabecera_asignacion'=>true, 'cabecera_estado'=>$asignacion?$asignacion->estado:null, 'cabecera_solo_lectura'=>!$puede_editar_asignacion));
+    $this->load->view('almacen/cabecera', array('cabecera_titulo'=>'Asignación mensual · '.$mes.($adicional?' · Adicional '.($asignacion->numero-1):''), 'cabecera_acciones'=>$acciones_cabecera, 'cabecera_asignacion'=>true, 'cabecera_estado'=>$asignacion?$asignacion->estado:null, 'cabecera_solo_lectura'=>!$puede_editar_asignacion));
     ?>
     <?php if($mensaje=$this->session->flashdata('almacen_ok')): ?><div class="alert alert-success" role="status"><?= html_escape($mensaje) ?></div><?php endif; ?>
+    <?php if($mensaje=$this->session->flashdata('almacen_error')): ?><div class="alert alert-danger" role="alert"><?= html_escape($mensaje) ?></div><?php endif; ?>
     <?php if($errores): ?>
     <div class="alert alert-danger" role="alert"><strong>Revisa estos campos:</strong><ul class="mb-0">
         <?php foreach($errores as $error): ?><li><?= html_escape($error) ?></li><?php endforeach; ?>
@@ -36,7 +39,19 @@ $mes = $meses[(int)date('n')].' de '.date('Y');
             <noscript><button type="submit" class="btn btn-secondary mt-2">Abrir cliente</button></noscript>
         </form>
     </div>
+    <?php if($asignacion && $cliente && ($mes_asignaciones || $puede_adicional)): ?>
+    <nav class="card-box asignacion-mes" aria-label="Asignaciones del mes de este cliente">
+        <span class="asignacion-mes-titulo">Asignaciones de <?= html_escape(mb_strtolower($meses[(int)date('n')])) ?>:</span>
+        <?php foreach($mes_asignaciones as $i=>$m): $actual=(int)$m->id===(int)$asignacion->id; ?>
+            <a class="btn btn-sm <?= $actual?'btn-primary':'btn-light' ?>" href="<?= site_url('almacen/asignacion/'.$m->id).($volver_asignaciones?'?origen=asignaciones':'') ?>"<?= $actual?' aria-current="page"':'' ?>><?= $i===0?'Principal':'Adicional '.$i ?> · <?= html_escape($estados[$m->estado] ?? $m->estado) ?> · S/ <?= number_format($m->total,2) ?></a>
+        <?php endforeach; ?>
+        <?php if(!$asignacion->id): ?><span class="btn btn-sm btn-primary" aria-current="page">Adicional <?= count($mes_asignaciones) ?> · Nueva</span><?php endif; ?>
+        <?php if($puede_adicional): ?><a class="btn btn-sm btn-outline-primary" href="<?= site_url('almacen/asignacion').'?cliente_id='.(int)$cliente->id.'&nueva=1'.($volver_asignaciones?'&origen=asignaciones':'') ?>"><i class="mdi mdi-plus" aria-hidden="true"></i> Nueva asignación adicional</a><?php endif; ?>
+    </nav>
+    <?php endif; ?>
     <?php if($asignacion && $cliente): ?>
+    <?php if($adicional && !empty($puede_eliminar)): ?><div class="mb-2 text-right"><?php if(!empty($puede_eliminar)): ?><?= form_open('almacen/eliminar_asignacion',array('class'=>'d-inline','onsubmit'=>"return confirm('¿Eliminar esta asignación adicional? Se borra por completo y se mantiene solo la principal del mes.');")) ?><input type="hidden" name="token" value="<?= html_escape($token) ?>"><input type="hidden" name="id" value="<?= (int)$asignacion->id ?>"><input type="hidden" name="volver" value="asignacion"><button type="submit" class="btn btn-sm btn-outline-danger"><i class="mdi mdi-delete" aria-hidden="true"></i> Eliminar adicional</button><?= form_close() ?><?php endif; ?></div><?php endif; ?>
+    <?php if($adicional): ?><div class="alert alert-info" role="note">Asignación adicional: comparte el presupuesto del mes con las anteriores. Disponible = presupuesto mensual S/ <?= number_format($asignacion->presupuesto_mes,2) ?> − ya asignado S/ <?= number_format($asignacion->ya_asignado,2) ?> (enviado o aprobado este mes).</div><?php endif; ?>
     <?php if($asignacion->estado==='rechazado' && $asignacion->comentario_revision!==''): ?><div class="alert alert-warning"><strong>Motivo de devolución:</strong> <?= html_escape($asignacion->comentario_revision) ?></div><?php endif; ?>
     <?= form_open('almacen/guardar_asignacion', array('id'=>'form-asignacion','data-guardar-formulario'=>$editable?'1':'0','data-error-inicial'=>$errores?'1':'0','data-cliente'=>$cliente->nombre,'data-periodo'=>$mes,'data-saldo-anterior'=>(string)$saldo_anterior)) ?>
         <input type="hidden" name="token" value="<?= html_escape($token) ?>">
@@ -45,13 +60,14 @@ $mes = $meses[(int)date('n')].' de '.date('Y');
         <input type="hidden" name="revision" value="<?= (int)$asignacion->revision ?>">
         <input type="hidden" name="cliente_id" value="<?= (int)$cliente->id ?>">
         <input type="hidden" name="periodo" value="<?= html_escape($asignacion->periodo) ?>">
+        <input type="hidden" name="base_mes" value="<?= (int)($base_mes ?? 0) ?>">
         <input type="hidden" id="presupuesto_mes" name="presupuesto" value="<?= html_escape($asignacion->presupuesto) ?>">
         <div class="card-box">
             <details class="asignacion-finanzas">
-                <summary>Presupuesto: <strong>S/ <?= number_format($asignacion->presupuesto,2) ?></strong></summary>
+                <summary><?= $adicional?'Disponible del mes':'Presupuesto' ?>: <strong>S/ <?= number_format($asignacion->presupuesto,2) ?></strong></summary>
                 <div class="asignacion-resumen" aria-live="polite">
                 <div class="asignacion-cifras">
-                    <div><span class="asignacion-cifra-etiqueta">Presupuesto mensual</span><strong>S/ <?= number_format($asignacion->presupuesto,2) ?></strong></div>
+                    <div><span class="asignacion-cifra-etiqueta"><?= $adicional?'Disponible (presupuesto − ya asignado)':'Presupuesto mensual' ?></span><strong>S/ <?= number_format($asignacion->presupuesto,2) ?></strong></div>
                     <div><span class="asignacion-cifra-etiqueta">Total solicitado</span><strong>S/ <span id="total-general">0.00</span></strong></div>
                     <div><span class="asignacion-cifra-etiqueta">Saldo anterior</span><strong>S/ <?= number_format($saldo_anterior,2) ?></strong></div>
                     <div><span class="asignacion-cifra-etiqueta" id="diferencia-etiqueta">Disponible del mes</span><strong>S/ <span id="diferencia-mes">0.00</span></strong></div>

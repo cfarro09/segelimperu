@@ -34,7 +34,7 @@ class Almacen_excel
         }
         $this->importe($writer,$hoja,'TOTAL SOLICITADO',(float)$asignacion->total,7,'total');
         $writer->writeSheetRow($hoja,array());
-        $this->importe($writer,$hoja,'Presupuesto mensual',(float)$asignacion->presupuesto,7);
+        $this->importe($writer,$hoja,($asignacion->numero ?? 1)>1?'Disponible del mes (adicional '.((int)$asignacion->numero-1).')':'Presupuesto mensual',(float)$asignacion->presupuesto,7);
         $this->importe($writer,$hoja,'Saldo anterior',(float)$saldo_anterior,7);
         $this->importe($writer,$hoja,'Disponible del mes',round($asignacion->presupuesto-$asignacion->total,2),7);
         $this->importe($writer,$hoja,'Saldo acumulado',round($saldo_anterior+$asignacion->presupuesto-$asignacion->total,2),7,'subtotal');
@@ -51,26 +51,29 @@ class Almacen_excel
         $codigo='OC-'.str_replace('-','',$compra->periodo).'-'.str_pad((int)($compra->numero ?? 1),2,'0',STR_PAD_LEFT);
         $writer=$this->escritor('Orden de compra '.$codigo);
         if($cantidades_clientes!==null) $this->compra_clientes($writer,$detalles,$asignaciones,$cantidades_clientes);
-        $columnas=array('Descripción'=>'string','Unidad'=>'string','Marca'=>'string','Solicitado'=>self::CANTIDAD,'Stock al consolidar'=>self::CANTIDAD,'Sugerido'=>self::CANTIDAD,'A adquirir'=>self::CANTIDAD,'Precio con IGV'=>self::MONEDA,'Importe'=>self::MONEDA);
-        $anchos=array(55,12,22,16,21,16,16,22,22);
+        $columnas=array('Descripción'=>'string','Unidad'=>'string','Marca'=>'string','Solicitado'=>self::CANTIDAD,'Stock al consolidar'=>self::CANTIDAD,'Sugerido'=>self::CANTIDAD,'A adquirir'=>self::CANTIDAD,'Precio con IGV'=>self::MONEDA,'Importe con IGV'=>self::MONEDA,'Precio sin IGV'=>self::MONEDA,'Importe sin IGV'=>self::MONEDA);
+        $anchos=array(55,12,22,16,21,16,16,22,22,22,22); $n=count($anchos);
         $hoja='Orden de compra';
         $this->iniciar($writer,$hoja,$columnas,$anchos,6);
-        $this->combinada($writer,$hoja,'SEGELIM PERÚ · ORDEN DE COMPRA '.$codigo,9,'titulo');
-        $this->combinada($writer,$hoja,'Proveedor: '.($compra->proveedor?:'Sin registrar'),9);
-        $this->combinada($writer,$hoja,'Período: '.$compra->periodo.' · Estado: '.($compra->estado==='recibida'?'Recibida':'Borrador'),9);
-        $this->combinada($writer,$hoja,'Precios reales de compra · Versión guardada'.($compra->estado==='recibida'?' · Recepción: '.$compra->recibido_en:''),9);
+        $this->combinada($writer,$hoja,'SEGELIM PERÚ · ORDEN DE COMPRA '.$codigo,$n,'titulo');
+        $this->combinada($writer,$hoja,'Proveedor: '.($compra->proveedor?:'Sin registrar'),$n);
+        $this->combinada($writer,$hoja,'Período: '.$compra->periodo.' · Estado: '.ucfirst($compra->estado),$n);
+        $this->combinada($writer,$hoja,'Precios con IGV ('.((int)(Almacen_compras_model::IGV*100)).' %) y sin IGV · Versión guardada'.($compra->estado==='recibida'?' · Recepción: '.$compra->recibido_en:''),$n);
         $writer->writeSheetRow($hoja,array());
         $writer->writeSheetRow($hoja,array_keys($columnas),$this->estilo('cabecera'));
         $this->iniciar($writer,'Detalle',$columnas,$anchos,1,true);
         $writer->writeSheetRow('Detalle',array_keys($columnas),$this->estilo('cabecera'));
         foreach($detalles as $i=>$detalle) {
-            $fila=array($detalle->descripcion,$detalle->unidad,$detalle->marca,(float)$detalle->solicitado,$detalle->stock_confirmado?(float)$detalle->stock_disponible:'Por verificar',(float)max(0,$detalle->solicitado-$detalle->stock_disponible),(float)$detalle->cantidad,(float)$detalle->precio_real,(float)$detalle->total);
+            $fila=array($detalle->descripcion,$detalle->unidad,$detalle->marca,(float)$detalle->solicitado,$detalle->stock_confirmado?(float)$detalle->stock_disponible:'Por verificar',(float)max(0,$detalle->solicitado-$detalle->stock_disponible),(float)$detalle->cantidad,(float)$detalle->precio_real,(float)$detalle->total,Almacen_compras_model::sin_igv($detalle->precio_real),Almacen_compras_model::sin_igv($detalle->total));
             $estilo=$this->estilo($i%2?'alterno':'fila',$detalle->descripcion);
             $writer->writeSheetRow($hoja,$fila,$estilo);
             $writer->writeSheetRow('Detalle',$fila,$estilo);
         }
-        $this->importe($writer,$hoja,'TOTAL DE COMPRA',(float)$compra->total,9,'total');
-        $this->notas($writer,$hoja,'Observaciones',$compra->observaciones,9);
+        $subtotal=Almacen_compras_model::sin_igv($compra->total);
+        $this->importe($writer,$hoja,'SUBTOTAL SIN IGV',$subtotal,$n);
+        $this->importe($writer,$hoja,'IGV '.((int)(Almacen_compras_model::IGV*100)).' %',round((float)$compra->total-$subtotal,2),$n);
+        $this->importe($writer,$hoja,'TOTAL DE COMPRA (CON IGV)',(float)$compra->total,$n,'total');
+        $this->notas($writer,$hoja,'Observaciones',$compra->observaciones,$n);
         $this->iniciar($writer,'Asignaciones',array('Cliente'=>'string','Período'=>'string','Total solicitado'=>self::MONEDA),array(60,18,25),1,true);
         $writer->writeSheetRow('Asignaciones',array('Cliente','Período','Total solicitado'),$this->estilo('cabecera'));
         foreach($asignaciones as $i=>$asignacion) $writer->writeSheetRow('Asignaciones',array($asignacion->nombre,$asignacion->periodo,(float)$asignacion->total),$this->estilo($i%2?'alterno':'fila',$asignacion->nombre));
@@ -81,10 +84,11 @@ class Almacen_excel
     {
         $columnas=array('Descripción'=>'string','Unidad'=>'string','Marca'=>'string');
         $etiquetas=array_keys($columnas); $anchos=array(55,12,22); $altura=32;
+        $veces=array_count_values(array_map(function($a){return (int)$a->cliente_id;},$asignaciones));
         foreach($asignaciones as $a) {
-            // Distinct IDs keep equally named clients in separate columns.
-            $columnas['cliente-'.$a->cliente_id]=self::CANTIDAD;
-            $etiquetas[]=$a->nombre; $anchos[]=24;
+            // Una columna por asignación: un cliente puede tener asignaciones adicionales en el mismo mes.
+            $columnas['asignacion-'.$a->id]=self::CANTIDAD;
+            $etiquetas[]=$a->nombre.($veces[(int)$a->cliente_id]>1?' (asig. #'.$a->id.')':''); $anchos[]=24;
             $altura=max($altura,ceil(mb_strlen($a->nombre)/22)*15);
         }
         $columnas['Total solicitado']=self::CANTIDAD; $etiquetas[]='Total solicitado'; $anchos[]=20;
@@ -93,7 +97,7 @@ class Almacen_excel
         $writer->writeSheetRow('Por cliente',$etiquetas,$cabecera);
         foreach($detalles as $i=>$d) {
             $fila=array($d->descripcion,$d->unidad,$d->marca);
-            foreach($asignaciones as $a) $fila[]=(float)($cantidades[$d->producto_id][$a->cliente_id] ?? 0);
+            foreach($asignaciones as $a) $fila[]=(float)($cantidades[$d->producto_id][$a->id] ?? 0);
             $fila[]=(float)$d->solicitado;
             $writer->writeSheetRow('Por cliente',$fila,$this->estilo($i%2?'alterno':'fila',$d->descripcion));
         }

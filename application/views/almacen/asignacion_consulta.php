@@ -10,7 +10,7 @@ $diferencia = $asignacion->presupuesto - $asignacion->total;
         <a class="btn btn-light" href="<?= site_url('almacen/imprimir_asignacion/'.$asignacion->id) ?>" target="_blank" rel="noopener"><i class="mdi mdi-printer" aria-hidden="true"></i> Imprimir</a>
     </div>
     <dl class="almacen-asignacion-consulta-cifras">
-        <div><dt>Presupuesto</dt><dd>S/ <?= number_format($asignacion->presupuesto,2) ?></dd></div>
+        <div><dt><?= ($asignacion->numero ?? 1)>1?'Disponible del mes (adicional '.((int)$asignacion->numero-1).')':'Presupuesto' ?></dt><dd>S/ <?= number_format($asignacion->presupuesto,2) ?></dd></div>
         <div><dt>Total solicitado</dt><dd>S/ <?= number_format($asignacion->total,2) ?></dd></div>
         <div class="<?= $diferencia<0?'text-danger':'' ?>"><dt>Diferencia del mes</dt><dd>S/ <?= number_format($diferencia,2) ?></dd></div>
         <div class="<?= $saldo_anterior+$diferencia<0?'text-danger':'' ?>"><dt>Saldo acumulado</dt><dd>S/ <?= number_format($saldo_anterior+$diferencia,2) ?></dd></div>
