@@ -114,6 +114,22 @@ class Cecon extends CI_Controller
         $json($detalle);
     }
 
+    // Reporte de asistencia en Excel, por fechas y supervisor. No depende de la vista abierta.
+    public function asistencia_reporte()
+    {
+        $this->load->model('Cecon_asistencia_model');
+        $desde = Cecon_asistencia_model::fecha_valida($this->input->get('desde')); $hasta = Cecon_asistencia_model::fecha_valida($this->input->get('hasta'));
+        $supervisor = $this->input->get('supervisor');
+        if ($desde === null || $hasta === null || $desde > $hasta || $hasta > Cecon_asistencia_model::hoy() || ($supervisor !== null && $supervisor !== '' && (!is_string($supervisor) || !ctype_digit($supervisor)))) { show_error('Revise las fechas del reporte.', 400, 'Reporte de asistencia'); return; }
+        if ((new DateTime($desde))->diff(new DateTime($hasta))->days >= Cecon_asistencia_model::REPORTE_DIAS) { show_error('El reporte admite hasta '.Cecon_asistencia_model::REPORTE_DIAS.' días.', 400, 'Reporte de asistencia'); return; }
+        $supervisor = $supervisor === null || $supervisor === '' ? null : (int) $supervisor;
+        $this->load->library('Cecon_asistencia_excel');
+        $contenido = $this->cecon_asistencia_excel->reporte($this->Cecon_asistencia_model->reporte_operarios($desde, $hasta, $supervisor), $this->Cecon_asistencia_model->reporte_clientes($desde, $hasta, $supervisor), 'Asistencia '.$desde.' a '.$hasta);
+        $this->output->set_content_type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+            ->set_header('Content-Disposition: attachment; filename="asistencia-'.$desde.($desde === $hasta ? '' : '-a-'.$hasta).'.xlsx"')
+            ->set_header('Cache-Control: private, no-store')->set_header('X-Content-Type-Options: nosniff')->set_output($contenido);
+    }
+
     // Detalle de una tarea en JSON, para la ventana de detalle. Las coordenadas y las fotos no viajan en el listado.
     public function detalle($id = '')
     {

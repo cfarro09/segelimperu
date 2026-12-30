@@ -23,9 +23,10 @@ $cantidad = function($s, $n, $filtro, $texto) {
         <?php if(!$es_hoy): ?><a class="btn btn-sm btn-light" href="<?= html_escape(site_url('cecon/asistencia').'?vista='.urlencode($vista)) ?>">Ir a hoy</a><?php endif; ?>
         <span class="cecon-barra-estado"><?= html_escape(ucfirst($fecha_texto)) ?> · <?= $es_hoy ? 'datos al '.html_escape((new DateTime('now', new DateTimeZone('America/Lima')))->format('H:i')).' (hora de Lima)' : 'día anterior' ?></span>
         <label class="cecon-auto mb-0"><input type="checkbox" data-cecon-auto<?= $es_hoy ? '' : ' disabled' ?>> Actualizar cada 60 s</label>
+        <button type="button" class="btn btn-sm btn-outline-primary" data-toggle="modal" data-target="#cecon-reporte"><i class="mdi mdi-file-excel" aria-hidden="true"></i> Descargar reporte</button>
     </form>
 
-    <?php if(!$es_hoy): ?><div class="alert alert-info mt-2 mb-0" role="status">Está viendo un día anterior. Una asistencia puede llegar con retraso si el supervisor la registró sin conexión; en ese caso se cuenta en el día en que se registró.</div><?php endif; ?>
+    <?php if(!$es_hoy): ?><div class="alert alert-info mt-2 mb-0" role="status">Está viendo un día anterior. Una asistencia puede llegar con retraso si el supervisor la registró sin conexión; en ese caso se cuenta en el día en que llegó el operario.</div><?php endif; ?>
 
     <div class="cecon-kpis" role="group" aria-label="Resumen del día">
         <div class="cecon-kpi"><span class="cecon-kpi-valor"><?= (int)$resumen['total'] ?></span><span class="cecon-kpi-etiqueta">Clientes activos</span><small><?= (int)$resumen['sin_supervisor'] ?> sin supervisor asignado<?= $resumen['no_aplica'] ? ' · '.(int)$resumen['no_aplica'].' no aplica'.($resumen['no_aplica']===1?'':'n').' este día' : '' ?></small></div>
@@ -48,7 +49,7 @@ $cantidad = function($s, $n, $filtro, $texto) {
 
     <?php if($vista==='supervisores'): ?>
     <div class="table-responsive"><table data-almacen-tabla data-filtros-columna class="table table-striped cecon-tabla"><thead><tr>
-        <th data-filtro="lista">Supervisor</th><th>Clientes asignados</th><th>Con asistencia</th><th>Sin asistencia</th><th>No aplica</th><th>Cumplimiento</th><th>Operarios</th><th>Último registro</th><th data-filtro="lista">Estado</th>
+        <th data-filtro="lista">Supervisor</th><th>Clientes asignados</th><th>Con asistencia</th><th>Sin asistencia</th><th>No aplica</th><th>Cumplimiento</th><th>Operarios</th><th>Última llegada</th><th data-filtro="lista">Estado</th>
     </tr></thead><tbody>
     <?php foreach($supervisores as $s): ?>
     <tr class="<?= $s->asignado && $s->con===0 && $s->sin>0 ? 'cecon-fila-alerta' : '' ?>">
@@ -66,7 +67,7 @@ $cantidad = function($s, $n, $filtro, $texto) {
     </tbody></table></div>
     <?php else: ?>
     <div class="table-responsive"><table data-almacen-tabla data-filtros-columna class="table table-striped cecon-tabla"><thead><tr>
-        <th>Código</th><th>Cliente</th><th data-filtro="lista">Supervisor</th><th>Servicio</th><th data-filtro="lista">Estado</th><th>Operarios</th><th>Registros</th><th>Primer registro</th><th>Último registro</th><th>Acciones</th>
+        <th>Código</th><th>Cliente</th><th data-filtro="lista">Supervisor</th><th>Servicio</th><th data-filtro="lista">Estado</th><th>Operarios</th><th>Registros</th><th>Primera llegada</th><th>Última llegada</th><th>Acciones</th>
     </tr></thead><tbody>
     <?php foreach($clientes as $c):
         if($c->registrada) $estado = array('Registrada', 'badge-success'); elseif($c->no_aplica) $estado = array('No aplica', 'badge-secondary'); elseif(!$c->con_supervisor) $estado = array('Sin supervisor', 'badge-secondary'); else $estado = array('Sin registrar', 'badge-danger');
@@ -90,8 +91,23 @@ $cantidad = function($s, $n, $filtro, $texto) {
     <?php endif; ?>
 </div>
 </div></div>
-<div class="modal fade cecon-modal cecon-modal-chico" id="cecon-asistencia" tabindex="-1" role="dialog" aria-labelledby="cecon-asistencia-titulo" aria-hidden="true">
-    <div class="modal-dialog" role="document"><div class="modal-content">
+<div class="modal fade cecon-modal cecon-modal-chico" id="cecon-reporte" tabindex="-1" role="dialog" aria-labelledby="cecon-reporte-titulo" aria-hidden="true">
+    <div class="modal-dialog" role="document"><form class="modal-content" method="get" action="<?= site_url('cecon/asistencia_reporte') ?>">
+        <div class="modal-header"><h5 class="modal-title mb-0" id="cecon-reporte-titulo">Descargar reporte de asistencia</h5><button type="button" class="close" data-dismiss="modal" aria-label="Cerrar"><span aria-hidden="true">&times;</span></button></div>
+        <div class="modal-body">
+            <div class="form-row">
+                <div class="form-group col-sm-6"><label for="cecon-reporte-desde">Desde</label><input type="date" id="cecon-reporte-desde" name="desde" class="form-control" value="<?= html_escape($fecha) ?>" max="<?= html_escape($hoy) ?>" required></div>
+                <div class="form-group col-sm-6"><label for="cecon-reporte-hasta">Hasta</label><input type="date" id="cecon-reporte-hasta" name="hasta" class="form-control" value="<?= html_escape($fecha) ?>" max="<?= html_escape($hoy) ?>" required></div>
+            </div>
+            <div class="form-group"><label for="cecon-reporte-supervisor">Supervisor</label><select id="cecon-reporte-supervisor" name="supervisor" class="form-control"><option value="">Todos</option>
+                <?php foreach($supervisores as $s): ?><option value="<?= (int)$s->id ?>"><?= html_escape($s->nombre) ?></option><?php endforeach; ?></select></div>
+            <p class="small text-muted mb-0">Excel con dos hojas: cada operario con su hora de llegada y observación, y el estado de cada cliente por día. Hasta <?= (int)Cecon_asistencia_model::REPORTE_DIAS ?> días.</p>
+        </div>
+        <div class="modal-footer"><button type="button" class="btn btn-light" data-dismiss="modal">Cerrar</button><button type="submit" class="btn btn-primary">Descargar Excel</button></div>
+    </form></div>
+</div>
+<div class="modal fade cecon-modal" id="cecon-asistencia" tabindex="-1" role="dialog" aria-labelledby="cecon-asistencia-titulo" aria-hidden="true">
+    <div class="modal-dialog" role="document" style="max-width:760px"><div class="modal-content">
         <div class="modal-header">
             <div class="cecon-cabecera"><span class="cecon-codigo" data-cec="codigo"></span><h5 class="modal-title mb-0" id="cecon-asistencia-titulo" data-cec="cliente"></h5></div>
             <button type="button" class="close" data-dismiss="modal" aria-label="Cerrar"><span aria-hidden="true">&times;</span></button>
@@ -106,7 +122,7 @@ $cantidad = function($s, $n, $filtro, $texto) {
                 </p>
                 <div class="table-responsive"><table class="table table-sm table-striped cecon-operarios mb-1" data-cec="tabla">
                     <caption class="sr-only">Operarios registrados</caption>
-                    <thead><tr><th scope="col" class="text-right">N.º</th><th scope="col">Operario</th><th scope="col" data-cec="col-envio">Envío</th><th scope="col">Registrado</th></tr></thead>
+                    <thead><tr><th scope="col" class="text-right">N.º</th><th scope="col">Operario</th><th scope="col">Llegada</th><th scope="col">Observación</th></tr></thead>
                     <tbody data-cec="filas"></tbody>
                 </table></div>
                 <p class="cecon-vacio" data-cec="vacio" hidden>No hay asistencia registrada para este día.</p>
@@ -139,7 +155,7 @@ foreach($supervisores as $s) $listas[(int)$s->id] = array('nombre'=>$s->nombre, 
             <p class="small mb-2" role="status" aria-live="polite" data-cli="aviso"></p><?php endif; ?>
             <div class="table-responsive"><table class="table table-sm table-striped cecon-operarios mb-1" data-cli="tabla">
                 <caption class="sr-only">Lista de clientes</caption>
-                <thead><tr><th scope="col">Código</th><th scope="col">Cliente</th><th scope="col">Servicio</th><th scope="col">Estado</th><th scope="col" class="text-right">Operarios</th><th scope="col">Último registro</th><?php if($puede_marcar): ?><th scope="col"><span class="sr-only">Acción</span></th><?php endif; ?></tr></thead>
+                <thead><tr><th scope="col">Código</th><th scope="col">Cliente</th><th scope="col">Servicio</th><th scope="col">Estado</th><th scope="col" class="text-right">Operarios</th><th scope="col">Última llegada</th><?php if($puede_marcar): ?><th scope="col"><span class="sr-only">Acción</span></th><?php endif; ?></tr></thead>
                 <tbody data-cli="filas"></tbody>
             </table></div>
             <p class="cecon-vacio" data-cli="vacio" role="status" hidden>No hay clientes en esta lista.</p>
@@ -154,7 +170,7 @@ foreach($supervisores as $s) $listas[(int)$s->id] = array('nombre'=>$s->nombre, 
 jQuery(function($) {
     var listas=<?= json_encode((object)$listas, JSON_UNESCAPED_UNICODE|JSON_HEX_TAG|JSON_HEX_AMP|JSON_HEX_APOS|JSON_HEX_QUOT|JSON_INVALID_UTF8_SUBSTITUTE) ?>,
         puede=<?= json_encode($puede_marcar) ?>, fecha=<?= json_encode($fecha) ?>, dia=<?= json_encode($dia_plural, JSON_UNESCAPED_UNICODE) ?>, token=<?= json_encode($token) ?>, url=<?= json_encode(site_url('cecon/asistencia_no_aplica')) ?>;
-    var modal=$('#cecon-clientes'), raiz=modal[0], clientes=[], filtro='todos', enviando=false, cambios=false;
+    var modal=$('#cecon-clientes'), raiz=modal[0], clientes=[], filtro='todos', enviando=false, cambios=false, viendo=false;
     function campo(n) { return raiz.querySelector('[data-cli="'+n+'"]'); }
     function celda(fila, valor, clase) { var td=document.createElement('td'); td.textContent=valor; if(clase) td.className=clase; fila.appendChild(td); return td; }
     function nota(td, valor) { var el=document.createElement('div'); el.className='small text-muted'; el.textContent=valor; td.appendChild(el); }
@@ -175,7 +191,12 @@ jQuery(function($) {
             el.className='badge '+(s==='con' ? 'badge-success' : s==='sin' && c.asignado ? 'badge-danger' : 'badge-secondary');
             el.textContent=s==='con' ? 'Registrada' : s==='no_aplica' ? 'No aplica' : c.asignado ? 'Sin registrar' : 'Sin supervisor'; td.appendChild(el);
             if(c.marcado) nota(td, c.marcado);
-            celda(tr, c.registrada ? String(c.operarios) : '—', 'text-right'); celda(tr, c.ultimo || '—');
+            td=celda(tr, c.registrada ? '' : '—', 'text-right');
+            if(c.registrada) {
+                el=boton(String(c.operarios), 'btn-link p-0 font-weight-bold', function() { verOperarios(c); }); el.style.textDecoration='underline';
+                el.title='Ver operarios'; el.setAttribute('aria-label', c.operarios+': ver operarios de '+c.nombre); td.appendChild(el);
+            }
+            celda(tr, c.ultimo || '—');
             if(puede) {
                 td=celda(tr, '', 'text-right text-nowrap');
                 if(s!=='con') {
@@ -219,7 +240,15 @@ jQuery(function($) {
     });
     modal.on('click','[data-cli-filtro]',function() { filtro=this.dataset.cliFiltro; error(''); pintar(); });
     modal.on('click','[data-cli="marcar-sugeridos"]',function() { cambiar(sugeridos(), true); });
-    modal.on('hidden.bs.modal',function() { if(cambios) location.reload(); });
+    // Una ventana a la vez: se cierra esta lista, se muestran los operarios y, al cerrarlos, se vuelve a la lista.
+    function verOperarios(c) {
+        viendo=true;
+        modal.one('hidden.bs.modal',function() {
+            $(document).trigger('cecon:operarios',[c]);
+            $('#cecon-asistencia').one('hidden.bs.modal',function() { viendo=false; modal.modal('show'); });
+        }).modal('hide');
+    }
+    modal.on('hidden.bs.modal',function() { if(cambios && !viendo) location.reload(); });
 });
 </script>
 <?php endif; ?>
@@ -233,29 +262,23 @@ jQuery(function($) {
     function pintar(d) {
         texto('codigo', d.codigo); texto('cliente', d.cliente); texto('supervisor', d.supervisor);
         var partes=d.fecha.split('-'); texto('fecha', partes[2]+'/'+partes[1]+'/'+partes[0]);
-        var varios=d.envios.length>1, cuerpo=campo('filas'); cuerpo.textContent='';
-        var n=0;
-        d.envios.forEach(function(envio, i) {
-            envio.operarios.forEach(function(nombre) {
-                var tr=document.createElement('tr'); n++;
-                celda(tr, String(n), 'text-right'); celda(tr, nombre);
-                if(varios) celda(tr, String(i+1), 'text-center');
-                celda(tr, envio.hora);
-                cuerpo.appendChild(tr);
-            });
+        var cuerpo=campo('filas'), n=d.operarios.length; cuerpo.textContent='';
+        d.operarios.forEach(function(o, i) {
+            var tr=document.createElement('tr');
+            celda(tr, String(i+1), 'text-right'); celda(tr, o.nombre); celda(tr, o.hora); celda(tr, o.observacion || '—', o.observacion ? '' : 'text-muted');
+            cuerpo.appendChild(tr);
         });
-        raiz.querySelectorAll('[data-cec="col-envio"]').forEach(function(th) { th.hidden=!varios; });
         mostrar('tabla', n>0); mostrar('vacio', n===0);
-        campo('total').textContent=d.operarios+' operario'+(d.operarios===1?'':'s')+(varios?' en '+d.envios.length+' envíos':'');
+        campo('total').textContent=n+' operario'+(n===1?'':'s');
         campo('anulados').textContent=d.anulados ? ' · '+d.anulados+' registro'+(d.anulados===1?'':'s')+' anulado'+(d.anulados===1?'':'s')+' no se cuenta'+(d.anulados===1?'':'n') : '';
         mostrar('contenido', true);
     }
-    $(document).on('click','[data-cecon-asistencia]',function() {
-        var b=this; texto('codigo', b.dataset.codigo); texto('cliente', b.dataset.nombre);
+    function abrir(id, codigo, nombre) {
+        texto('codigo', codigo); texto('cliente', nombre);
         mostrar('contenido', false); mostrar('error', false); mostrar('carga', true);
         if(peticion) peticion.abort();
         modal.modal('show');
-        peticion=$.ajax({url:url+'/'+encodeURIComponent(b.dataset.id)+'?fecha='+encodeURIComponent(fecha), dataType:'json', cache:false})
+        peticion=$.ajax({url:url+'/'+encodeURIComponent(id)+'?fecha='+encodeURIComponent(fecha), dataType:'json', cache:false})
             .done(function(d) { mostrar('carga', false); pintar(d); })
             .fail(function(xhr, estado) {
                 if(estado==='abort') return;
@@ -263,7 +286,19 @@ jQuery(function($) {
                 campo('error').textContent=xhr.responseJSON && xhr.responseJSON.error ? xhr.responseJSON.error : 'No se pudo cargar la asistencia. Actualice la página e intente nuevamente.';
                 mostrar('error', true);
             });
-    });
+    }
+    $(document).on('click','[data-cecon-asistencia]',function() { abrir(this.dataset.id, this.dataset.codigo, this.dataset.nombre); });
+    $(document).on('cecon:operarios',function(e, c) { abrir(c.id, c.codigo, c.nombre); });
+    // El reporte reemplaza al Excel de la tabla, que solo copiaba lo que se ve.
+    $('table[data-almacen-tabla]').each(function() { $(this).DataTable().buttons('.buttons-excel').remove(); });
+    // Fechas del reporte: en orden y sin pasar el máximo de días.
+    var desde=$('#cecon-reporte-desde')[0], hasta=$('#cecon-reporte-hasta')[0], maximo=<?= (int)Cecon_asistencia_model::REPORTE_DIAS ?>;
+    function revisar() {
+        var dias=(Date.parse(hasta.value)-Date.parse(desde.value))/86400000;
+        hasta.setCustomValidity(dias<0 ? 'Debe ser igual o posterior a la fecha «Desde».' : dias>=maximo ? 'El reporte admite hasta '+maximo+' días.' : '');
+    }
+    $([desde, hasta]).on('input change', revisar);
+    $('#cecon-reporte form').on('submit',function() { $('#cecon-reporte').modal('hide'); });
     modal.on('hidden.bs.modal', function() { if(peticion) peticion.abort(); });
 });
 </script>
