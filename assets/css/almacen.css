@@ -76,8 +76,19 @@
 .pendientes-vistas { display: flex; flex-wrap: wrap; gap: 6px; }
 .pendientes-urgentes { font-size: 12px; padding: 5px 8px; }
 .pendientes-tabla .pendiente-detalle { min-width: 260px; white-space: normal; }
-.cecon-tabla .pendiente-detalle { min-width: 130px; max-width: 230px; white-space: normal; }
+.cecon-tabla .pendiente-detalle { min-width: 104px; max-width: 230px; white-space: normal; }
 .cecon-tabla td.almacen-celda-acciones { width: 1%; white-space: nowrap; }
+/* CECON: tabla compacta para que entre completa. Si aun así no cabe, Acciones queda fija a la derecha, con fondo opaco. */
+.almacen-modulo table.dataTable.cecon-tabla { border-spacing: 0; font-size: 13px; }
+.almacen-modulo table.dataTable.cecon-tabla > thead > tr > th { padding: 8px 18px 8px 7px; }
+.almacen-modulo table.dataTable.cecon-tabla > thead > tr > th::before { right: 11px; }
+.almacen-modulo table.dataTable.cecon-tabla > thead > tr > th::after { right: 4px; }
+.almacen-modulo table.dataTable.cecon-tabla > tbody > tr > td { padding: 8px 7px; }
+.almacen-modulo table.dataTable.cecon-tabla > thead > tr > th.no-export:last-child,
+.almacen-modulo table.dataTable.cecon-tabla > tbody > tr > td.almacen-celda-acciones { position: sticky; right: 0; z-index: 1; width: 1%; padding-left: 8px; padding-right: 8px; text-align: center; background-color: #fff; border-left: 1px solid #dee2e6; }
+.almacen-modulo table.dataTable.cecon-tabla > thead > tr > th.no-export:last-child::before,
+.almacen-modulo table.dataTable.cecon-tabla > thead > tr > th.no-export:last-child::after { display: none; }
+.almacen-modulo table.dataTable.cecon-tabla.table-striped > tbody > tr:nth-of-type(odd) > td.almacen-celda-acciones { background-color: #f2f2f2; }
 .cecon-modal .modal-dialog { max-width: 1080px; width: calc(100% - 24px); margin-left: auto; margin-right: auto; }
 .cecon-modal .modal-body { max-height: calc(100vh - 190px); overflow-y: auto; }
 .cecon-cabecera { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }

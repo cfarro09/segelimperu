@@ -67,7 +67,7 @@ $cantidad = function($s, $n, $filtro, $texto) {
     </tbody></table></div>
     <?php else: ?>
     <div class="table-responsive"><table data-almacen-tabla data-filtros-columna class="table table-striped cecon-tabla"><thead><tr>
-        <th>Código</th><th>Cliente</th><th data-filtro="lista">Supervisor</th><th>Servicio</th><th data-filtro="lista">Estado</th><th>Operarios</th><th>Registros</th><th>Primera llegada</th><th>Última llegada</th><th>Acciones</th>
+        <th>Código</th><th>Cliente</th><th data-filtro="lista">Supervisor</th><th>Servicio</th><th data-filtro="lista">Estado</th><th>Operarios</th><th>Registros</th><th>Primera llegada</th><th>Última llegada</th><th><span class="sr-only">Acciones</span></th>
     </tr></thead><tbody>
     <?php foreach($clientes as $c):
         if($c->registrada) $estado = array('Registrada', 'badge-success'); elseif($c->no_aplica) $estado = array('No aplica', 'badge-secondary'); elseif(!$c->con_supervisor) $estado = array('Sin supervisor', 'badge-secondary'); else $estado = array('Sin registrar', 'badge-danger');
